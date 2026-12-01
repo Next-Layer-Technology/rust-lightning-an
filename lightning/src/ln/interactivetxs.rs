@@ -906,6 +906,13 @@ impl_writeable_tlv_based!(InteractiveTxSigningSession, {
 	(11, shared_input_signature, required),
 });
 
+/// Whether a peer's `nSequence` for the shared funding input is acceptable: zero, or a value with the
+/// BIP68 relative-locktime disable bit set. Anything else is a relative lock time on the funding output,
+/// which could keep the transaction from confirming for a long time.
+fn is_shared_input_sequence_allowed(sequence: u32) -> bool {
+	sequence == 0 || !Sequence(sequence).is_relative_lock_time()
+}
+
 #[derive(Debug)]
 struct NegotiationContext {
 	holder_node_id: PublicKey,
@@ -1085,7 +1092,11 @@ impl NegotiationContext {
 				}
 
 				// AN fix: use the nSequence the peer sent for the shared input (Core Lightning sends 0), not our
-				// own copy, so both sides build the same transaction. 0xFFFFFFFE and 0xFFFFFFFF are refused above.
+				// own copy, so both sides build the same transaction. Only values that cannot delay the
+				// transaction are taken (0xFFFFFFFE and 0xFFFFFFFF are already refused above).
+				if !is_shared_input_sequence_allowed(msg.sequence) {
+					return Err(AbortReason::IncorrectInputSequenceValue);
+				}
 				let mut shared = shared_funding_input.clone();
 				shared.input.sequence = Sequence(msg.sequence);
 				(InputOwned::Shared(shared), previous_output)
@@ -2325,9 +2336,10 @@ mod tests {
 	};
 
 	use super::{
-		get_output_weight, ConstructedTransaction, InteractiveTxSigningSession, TxInMetadata,
-		P2TR_INPUT_WEIGHT_LOWER_BOUND, P2WPKH_INPUT_WEIGHT_LOWER_BOUND,
-		P2WSH_INPUT_WEIGHT_LOWER_BOUND, REMOTE_FEE_TOLERANCE_PERCENT, TX_COMMON_FIELDS_WEIGHT,
+		get_output_weight, is_shared_input_sequence_allowed, ConstructedTransaction,
+		InteractiveTxSigningSession, TxInMetadata, P2TR_INPUT_WEIGHT_LOWER_BOUND,
+		P2WPKH_INPUT_WEIGHT_LOWER_BOUND, P2WSH_INPUT_WEIGHT_LOWER_BOUND,
+		REMOTE_FEE_TOLERANCE_PERCENT, TX_COMMON_FIELDS_WEIGHT,
 	};
 
 	const TEST_FEERATE_SATS_PER_KW: u32 = FEERATE_FLOOR_SATS_PER_KW * 10;
@@ -3603,5 +3615,17 @@ mod tests {
 		];
 
 		assert!(do_verify_tx_signatures(transaction, prev_outputs).is_ok());
+	}
+
+	#[test]
+	fn shared_input_sequence_cannot_carry_a_relative_lock_time() {
+		// Core Lightning's value, the usual RBF values, and any value with the disable bit.
+		for allowed in [0, 0xffff_fffd, 0xffff_fffc, 0x8000_0000, 0x8000_ffff] {
+			assert!(is_shared_input_sequence_allowed(allowed), "{:#x}", allowed);
+		}
+		// Block-based and time-based relative lock times, and other values below the disable bit.
+		for hostile in [1, 0x0000_ffff, 0x0000_0090, 0x0040_0001, 0x0040_ffff, 0x7fff_ffff] {
+			assert!(!is_shared_input_sequence_allowed(hostile), "{:#x}", hostile);
+		}
 	}
 }
