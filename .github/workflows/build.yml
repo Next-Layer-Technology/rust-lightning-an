@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   ext-test:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout source code
         uses: actions/checkout@v4
@@ -61,7 +61,7 @@ jobs:
     needs: fuzz
     strategy:
       fail-fast: false
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout source code
         uses: actions/checkout@v4
@@ -156,12 +156,12 @@ jobs:
           fi
         env:
           EXPECTED_RAPID_GOSSIP_SHASUM: e0f5d11641c11896d7af3a2246d3d6c3f1720b7d2d17aab321ecce82e6b7deb8
-      - name: Test with Network Graph on Rust ${{ matrix.toolchain }}
+      - name: Test with Network Graph on Rust ${{ env.TOOLCHAIN }}
         run: |
           cd lightning
           RUSTFLAGS="--cfg=require_route_graph_test" cargo test
           cd ..
-      - name: Run benchmarks on Rust ${{ matrix.toolchain }}
+      - name: Run benchmarks on Rust ${{ env.TOOLCHAIN }}
         run: |
           cd bench
           RUSTFLAGS="--cfg=ldk_bench --cfg=require_route_graph_test" cargo bench
@@ -195,7 +195,7 @@ jobs:
           RUSTDOCFLAGS: '--cfg=taproot'
 
   check_docs:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     env:
       # While docs.rs builds using a nightly compiler (and we use some nightly features),
       # nightly ends up randomly breaking builds occasionally, so we instead use beta
@@ -213,7 +213,7 @@ jobs:
         run: ci/check-docsrs.sh
 
   fuzz_sanity:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     env:
       TOOLCHAIN: 1.75
     steps:
@@ -230,12 +230,14 @@ jobs:
           RUSTFLAGS="--cfg=fuzzing --cfg=secp256k1_fuzz --cfg=chacha20_poly1305_fuzz" cargo test --manifest-path fuzz-real-hashes/Cargo.toml --quiet --color always --bins -j8
 
   fuzz:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     env:
       TOOLCHAIN: 1.75
     steps:
       - name: Checkout source code
         uses: actions/checkout@v4
+      - name: Install fuzzing dependencies
+        run: sudo apt-get update && sudo apt-get install -y binutils-dev libunwind-dev
       - name: Install Rust ${{ env.TOOLCHAIN }} toolchain
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile=minimal --default-toolchain ${{ env.TOOLCHAIN }}
@@ -296,7 +298,7 @@ jobs:
   linting:
     runs-on: ubuntu-latest
     env:
-      TOOLCHAIN: stable
+      TOOLCHAIN: 1.89.0
     steps:
       - name: Checkout source code
         uses: actions/checkout@v4
@@ -348,6 +350,7 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile=minimal --default-toolchain ${{ env.TOOLCHAIN }}
       - name: Test tor connections using lightning-net-tokio
         run: |
+          cargo update -p tokio --precise 1.47.1
           TOR_PROXY="127.0.0.1:9050" RUSTFLAGS="--cfg=tor" cargo test --verbose --color always -p lightning-net-tokio
 
   notify-failure:

@@ -51,7 +51,7 @@ impl Blockchain {
 			let coinbase = Transaction {
 				version: transaction::Version(0),
 				lock_time: LockTime::ZERO,
-				input: vec![],
+				input: vec![bitcoin::TxIn::default()],
 				output: vec![],
 			};
 			let merkle_root = TxMerkleNode::from_raw_hash(coinbase.compute_txid().to_raw_hash());

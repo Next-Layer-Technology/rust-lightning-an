@@ -9702,6 +9702,7 @@ pub(crate) mod bench_utils {
 		let load_file = |fname, err_str| {
 			File::open(fname) // By default we're run in RL/lightning
 				.or_else(|_| File::open(&format!("lightning/{}", fname))) // We may be run manually in RL/
+				.or_else(|_| File::open(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(fname)))
 				.or_else(|_| { // Fall back to guessing based on the binary location
 					// path is likely something like .../rust-lightning/target/debug/deps/lightning-...
 					let mut path = std::env::current_exe().unwrap();

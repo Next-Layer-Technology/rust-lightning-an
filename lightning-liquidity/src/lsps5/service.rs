@@ -583,7 +583,7 @@ where
 	/// addresses or app names.
 	pub fn has_webhooks(&self, client_id: PublicKey) -> bool {
 		let outer_state_lock = self.per_peer_state.read().unwrap();
-		outer_state_lock.get(&client_id).map_or(false, |peer_state| peer_state.webhooks_len() > 0)
+		outer_state_lock.get(&client_id).is_some_and(|peer_state| peer_state.webhooks_len() > 0)
 	}
 
 	/// Notify that the client has one or more pending BOLT Onion Messages.

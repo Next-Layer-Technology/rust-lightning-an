@@ -5,6 +5,7 @@ set -x
 CLIPPY() {
 	# shellcheck disable=SC2086
 	RUSTFLAGS='-D warnings' cargo clippy $1 -- $2 \
+		-A unknown_lints \
 		`# https://github.com/rust-lang/rust-clippy/issues/15442` \
 		-A unused_imports \
 		`# Things clippy defaults to allowing but we should avoid` \
