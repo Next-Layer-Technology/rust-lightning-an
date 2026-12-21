@@ -9,7 +9,10 @@ RUSTC_MINOR_VERSION=$(rustc --version | awk '{ split($2,a,"."); print a[2] }')
 # which we do here.
 # Further crates which appear only as dev-dependencies are pinned further down.
 function PIN_RELEASE_DEPS {
-	return 0 # Don't fail the script if our rustc is higher than the last check
+	# Recent Tokio releases require a newer compiler than our MSRV.
+	if [ "$RUSTC_MINOR_VERSION" -lt 85 ]; then
+		cargo update -p tokio --precise "1.47.1" --quiet
+	fi
 }
 
 PIN_RELEASE_DEPS # pin the release dependencies in our main workspace
@@ -19,9 +22,6 @@ PIN_RELEASE_DEPS # pin the release dependencies in our main workspace
 
 # Starting with version 1.9.0, the `zeroize` crate uses Rust 2024.
 [ "$RUSTC_MINOR_VERSION" -lt 85 ] && cargo update -p zeroize --precise "1.8.2" --quiet
-
-# Recent Tokio releases require a newer compiler than our MSRV.
-[ "$RUSTC_MINOR_VERSION" -lt 85 ] && cargo update -p tokio --precise "1.47.1" --quiet
 
 # Starting with version 0.1.35, the `jobserver` crate relies on rustc 1.85.
 [ "$RUSTC_MINOR_VERSION" -lt 85 ] && cargo update -p jobserver --precise "0.1.34" --quiet
