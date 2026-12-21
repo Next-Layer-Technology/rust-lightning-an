@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   check_commits:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     env:
       TOOLCHAIN: stable
     steps:
