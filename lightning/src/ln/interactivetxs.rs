@@ -98,6 +98,9 @@ pub(crate) enum AbortReason {
 	ReceivedTooManyTxAddInputs,
 	ReceivedTooManyTxAddOutputs,
 	IncorrectInputSequenceValue,
+	/// The counterparty's `tx_add_input` for the shared (channel funding) input carries an `nSequence` with a
+	/// BIP68 relative lock time, which could keep the transaction from confirming for a long time.
+	SharedInputRelativeLockTime,
 	IncorrectSerialIdParity,
 	SerialIdUnknown,
 	DuplicateSerialId,
@@ -168,6 +171,9 @@ impl Display for AbortReason {
 			AbortReason::IncorrectInputSequenceValue => {
 				f.write_str("Input has a sequence value greater than 0xFFFFFFFD")
 			},
+			AbortReason::SharedInputRelativeLockTime => f.write_str(
+				"The shared input has a sequence value that carries a relative lock time",
+			),
 			AbortReason::IncorrectSerialIdParity => {
 				f.write_str("Parity for `serial_id` was incorrect")
 			},
@@ -906,9 +912,14 @@ impl_writeable_tlv_based!(InteractiveTxSigningSession, {
 	(11, shared_input_signature, required),
 });
 
-/// Whether a peer's `nSequence` for the shared funding input is acceptable: zero, or a value with the
-/// BIP68 relative-locktime disable bit set. Anything else is a relative lock time on the funding output,
-/// which could keep the transaction from confirming for a long time.
+/// Whether a peer's `nSequence` for the shared funding input is acceptable: zero (what Core Lightning sends), or a
+/// value with the BIP68 relative-locktime disable bit set (what we and most implementations send, e.g. `0xFFFFFFFD`).
+/// Anything else is a relative lock time on the funding output, which could keep the transaction from confirming for
+/// a long time.
+///
+/// This assumes a version 2 funding transaction. BIP68 gives `nSequence` a relative-lock-time meaning only in
+/// transactions of version 2 or higher, and the interactive transaction we build is always version 2 (see
+/// `ConstructedTransaction::new`); for a version 1 transaction the check would be stricter than needed.
 fn is_shared_input_sequence_allowed(sequence: u32) -> bool {
 	sequence == 0 || !Sequence(sequence).is_relative_lock_time()
 }
@@ -1094,8 +1105,16 @@ impl NegotiationContext {
 				// AN fix: use the nSequence the peer sent for the shared input (Core Lightning sends 0), not our
 				// own copy, so both sides build the same transaction. Only values that cannot delay the
 				// transaction are taken (0xFFFFFFFE and 0xFFFFFFFF are already refused above).
+				//
+				// Why only this input is checked: it is the only input where we replace our own `nSequence` with the
+				// peer's (the line above is the AN fix); that is what made a hostile value reach our transaction
+				// without us ever having chosen it. The peer's own inputs keep whatever `nSequence` the peer sent
+				// (below `0xFFFFFFFE`, as BOLT 2 requires): this change does not alter that and does not add a new
+				// restriction for them. A relative lock time on a peer's own input can delay the transaction in the
+				// same way; closing that is a separate, wider rule that would also refuse inputs other
+				// implementations send today, so it is left to a separate decision.
 				if !is_shared_input_sequence_allowed(msg.sequence) {
-					return Err(AbortReason::IncorrectInputSequenceValue);
+					return Err(AbortReason::SharedInputRelativeLockTime);
 				}
 				let mut shared = shared_funding_input.clone();
 				shared.input.sequence = Sequence(msg.sequence);
@@ -2401,17 +2420,34 @@ mod tests {
 
 	fn do_test_interactive_tx_constructor(session: TestSession) {
 		let entropy_source = TestEntropySource(AtomicCounter::new());
-		do_test_interactive_tx_constructor_internal(session, &&entropy_source);
+		do_test_interactive_tx_constructor_internal(
+			session,
+			&&entropy_source,
+			Sequence::ENABLE_RBF_NO_LOCKTIME,
+		);
+	}
+
+	/// Like [`do_test_interactive_tx_constructor`], but the initiator (node A) sends the shared input with the
+	/// given `nSequence`, as another implementation would (Core Lightning sends 0).
+	fn do_test_interactive_tx_constructor_with_shared_sequence(
+		session: TestSession, a_shared_sequence: Sequence,
+	) {
+		let entropy_source = TestEntropySource(AtomicCounter::new());
+		do_test_interactive_tx_constructor_internal(session, &&entropy_source, a_shared_sequence);
 	}
 
 	fn do_test_interactive_tx_constructor_with_entropy_source<ES: EntropySource>(
 		session: TestSession, entropy_source: ES,
 	) {
-		do_test_interactive_tx_constructor_internal(session, &entropy_source);
+		do_test_interactive_tx_constructor_internal(
+			session,
+			&entropy_source,
+			Sequence::ENABLE_RBF_NO_LOCKTIME,
+		);
 	}
 
 	fn do_test_interactive_tx_constructor_internal<ES: EntropySource>(
-		session: TestSession, entropy_source: &ES,
+		session: TestSession, entropy_source: &ES, a_shared_sequence: Sequence,
 	) {
 		let channel_id = ChannelId(entropy_source.get_secure_random_bytes());
 		let funding_tx_locktime = AbsoluteLockTime::from_height(1337).unwrap();
@@ -2437,7 +2473,7 @@ mod tests {
 					SharedOwnedInput::new(
 						TxIn {
 							previous_output: op,
-							sequence: Sequence::ENABLE_RBF_NO_LOCKTIME,
+							sequence: a_shared_sequence,
 							..Default::default()
 						},
 						prev_output,
@@ -3615,6 +3651,70 @@ mod tests {
 		];
 
 		assert!(do_verify_tx_signatures(transaction, prev_outputs).is_ok());
+	}
+
+	#[test]
+	fn shared_input_sequence_through_the_receive_path() {
+		// The whole `tx_add_input` receive path with a shared input, not just the helper. The prior funding transaction and
+		// the amounts are those of "Provide and expect a shared input" above.
+		let prev_funding_tx_1 = Transaction {
+			input: Vec::new(),
+			output: vec![TxOut {
+				value: Amount::from_sat(60_000),
+				script_pubkey: generate_funding_script_pubkey(),
+			}],
+			lock_time: AbsoluteLockTime::ZERO,
+			version: Version::TWO,
+		};
+		let session = |description: &'static str, expect_error| TestSession {
+			description,
+			inputs_a: generate_inputs(&[TestOutput::P2WPKH(100_000)]),
+			a_shared_input: Some(generate_shared_input(&prev_funding_tx_1, 0, 60_000)),
+			shared_output_a: generate_funding_txout(108_000, 108_000),
+			outputs_a: vec![],
+			inputs_b: vec![],
+			b_shared_input: Some(generate_shared_input(&prev_funding_tx_1, 0, 0)),
+			shared_output_b: generate_funding_txout(108_000, 0),
+			outputs_b: vec![],
+			expect_error,
+		};
+
+		// Accepted, and both sides still build the same transaction (the session asserts equal txids):
+		// Core Lightning sends 0, LDK sends 0xFFFFFFFD, and a value with the disable bit set.
+		for (name, sequence) in [
+			("CLN shared input sequence 0", Sequence(0)),
+			("LDK shared input sequence 0xFFFFFFFD", Sequence::ENABLE_RBF_NO_LOCKTIME),
+			("shared input sequence with the disable bit set", Sequence(0x8000_ffff)),
+		] {
+			do_test_interactive_tx_constructor_with_shared_sequence(session(name, None), sequence);
+		}
+
+		// A relative lock time (blocks or time) on the shared input aborts with the dedicated reason, blamed on the sender.
+		for (name, sequence) in [
+			("shared input with a 1 block relative lock time", Sequence(1)),
+			("shared input with a 65535 block relative lock time", Sequence(0x0000_ffff)),
+			("shared input with a time based relative lock time", Sequence(0x0040_0001)),
+			("shared input with the largest value below the disable bit", Sequence(0x7fff_ffff)),
+		] {
+			do_test_interactive_tx_constructor_with_shared_sequence(
+				session(
+					name,
+					Some((AbortReason::SharedInputRelativeLockTime, ErrorCulprit::NodeA)),
+				),
+				sequence,
+			);
+		}
+
+		// 0xFFFFFFFE and 0xFFFFFFFF are still refused first, for every input, with the old reason.
+		for sequence in [Sequence(0xffff_fffe), Sequence(0xffff_ffff)] {
+			do_test_interactive_tx_constructor_with_shared_sequence(
+				session(
+					"shared input sequence above 0xFFFFFFFD",
+					Some((AbortReason::IncorrectInputSequenceValue, ErrorCulprit::NodeA)),
+				),
+				sequence,
+			);
+		}
 	}
 
 	#[test]
