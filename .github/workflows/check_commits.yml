@@ -19,16 +19,18 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
       - name: Install Rust ${{ env.TOOLCHAIN }} toolchain
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile=minimal --default-toolchain ${{ env.TOOLCHAIN }}
-      - name: Fetch full tree and rebase on upstream
+      - name: Rebase onto the pull request base
         run: |
-          git remote add upstream https://github.com/lightningdevkit/rust-lightning
-          git fetch upstream
           export GIT_COMMITTER_EMAIL="rl-ci@example.com"
           export GIT_COMMITTER_NAME="RL CI"
-          git rebase upstream/${{ github.base_ref }}
+          git rebase origin/${{ github.base_ref }}
       - name: For each commit, run cargo check (including in fuzz)
-        run: ci/check-each-commit.sh upstream/${{ github.base_ref }}
+        run: |
+          export GIT_COMMITTER_EMAIL="rl-ci@example.com"
+          export GIT_COMMITTER_NAME="RL CI"
+          ci/check-each-commit.sh origin/${{ github.base_ref }}
 
