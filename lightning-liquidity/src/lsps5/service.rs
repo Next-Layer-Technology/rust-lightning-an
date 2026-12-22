@@ -52,6 +52,17 @@ pub const MIN_WEBHOOK_RETENTION_DAYS: Duration = Duration::from_secs(30 * 24 * 6
 /// Interval for pruning stale webhooks.
 pub const PRUNE_STALE_WEBHOOKS_INTERVAL_DAYS: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// Result of attempting to queue a liquidity management notification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiquidityManagementRequestQueueOutcome {
+	/// At least one webhook notification was enqueued.
+	Queued,
+	/// The client has no registered webhooks.
+	NoWebhooks,
+	/// The queue was full and no notification was enqueued.
+	QueueFull,
+}
+
 /// A stored webhook.
 #[derive(Debug, Clone)]
 struct Webhook {
@@ -511,7 +522,7 @@ where
 		&self, client_node_id: PublicKey, app_name: LSPS5AppName, url: LSPS5WebhookUrl,
 	) -> Result<(), LSPS5ProtocolError> {
 		let notification = WebhookNotification::webhook_registered();
-		self.send_notification(client_node_id, app_name, url, notification)
+		self.send_notification(client_node_id, app_name, url, notification).map(|_| ())
 	}
 
 	/// Notify the LSP service that the client has one or more incoming payments pending.
@@ -531,7 +542,7 @@ where
 	/// [`NOTIFICATION_COOLDOWN_TIME`]: super::service::NOTIFICATION_COOLDOWN_TIME
 	pub fn notify_payment_incoming(&self, client_id: PublicKey) -> Result<(), LSPS5ProtocolError> {
 		let notification = WebhookNotification::payment_incoming();
-		self.send_notifications_to_client_webhooks(client_id, notification)
+		self.send_notifications_to_client_webhooks(client_id, notification).map(|_| ())
 	}
 
 	/// Notify that an HTLC or other time-bound contract is expiring soon.
@@ -555,7 +566,7 @@ where
 		&self, client_id: PublicKey, timeout: u32,
 	) -> Result<(), LSPS5ProtocolError> {
 		let notification = WebhookNotification::expiry_soon(timeout);
-		self.send_notifications_to_client_webhooks(client_id, notification)
+		self.send_notifications_to_client_webhooks(client_id, notification).map(|_| ())
 	}
 
 	/// Notify that the LSP intends to manage liquidity (e.g. close or splice) on client channels.
@@ -575,6 +586,15 @@ where
 	pub fn notify_liquidity_management_request(
 		&self, client_id: PublicKey,
 	) -> Result<(), LSPS5ProtocolError> {
+		self.queue_liquidity_management_request(client_id).map(|_| ())
+	}
+
+	/// Queues a liquidity management notification using the same cooldown as
+	/// [`Self::notify_liquidity_management_request`]. Distinguishes a queued notification
+	/// from a missing webhook or a full queue.
+	pub fn queue_liquidity_management_request(
+		&self, client_id: PublicKey,
+	) -> Result<LiquidityManagementRequestQueueOutcome, LSPS5ProtocolError> {
 		let notification = WebhookNotification::liquidity_management_request();
 		self.send_notifications_to_client_webhooks(client_id, notification)
 	}
@@ -604,18 +624,22 @@ where
 		&self, client_id: PublicKey,
 	) -> Result<(), LSPS5ProtocolError> {
 		let notification = WebhookNotification::onion_message_incoming();
-		self.send_notifications_to_client_webhooks(client_id, notification)
+		self.send_notifications_to_client_webhooks(client_id, notification).map(|_| ())
 	}
 
 	fn send_notifications_to_client_webhooks(
 		&self, client_id: PublicKey, notification: WebhookNotification,
-	) -> Result<(), LSPS5ProtocolError> {
+	) -> Result<LiquidityManagementRequestQueueOutcome, LSPS5ProtocolError> {
 		let mut outer_state_lock = self.per_peer_state.write().unwrap();
 		let peer_state = if let Some(peer_state) = outer_state_lock.get_mut(&client_id) {
 			peer_state
 		} else {
-			return Ok(());
+			return Ok(LiquidityManagementRequestQueueOutcome::NoWebhooks);
 		};
+
+		if peer_state.webhooks_len() == 0 {
+			return Ok(LiquidityManagementRequestQueueOutcome::NoWebhooks);
+		}
 
 		let now =
 			LSPSDateTime::new_from_duration_since_epoch(self.time_provider.duration_since_epoch());
@@ -634,23 +658,30 @@ where
 			}
 		}
 
+		let mut queued = false;
 		for (app_name, webhook) in peer_state.webhooks_mut().iter_mut() {
-			self.send_notification(
+			if self.send_notification(
 				client_id,
 				app_name.clone(),
 				webhook.url.clone(),
 				notification.clone(),
-			)?;
-			webhook.last_used = now;
-			webhook.last_notification_sent = Some(now);
+			)? {
+				webhook.last_used = now;
+				webhook.last_notification_sent = Some(now);
+				queued = true;
+			}
 		}
-		Ok(())
+		Ok(if queued {
+			LiquidityManagementRequestQueueOutcome::Queued
+		} else {
+			LiquidityManagementRequestQueueOutcome::QueueFull
+		})
 	}
 
 	fn send_notification(
 		&self, counterparty_node_id: PublicKey, app_name: LSPS5AppName, url: LSPS5WebhookUrl,
 		notification: WebhookNotification,
-	) -> Result<(), LSPS5ProtocolError> {
+	) -> Result<bool, LSPS5ProtocolError> {
 		let event_queue_notifier = self.event_queue.notifier();
 		let timestamp =
 			LSPSDateTime::new_from_duration_since_epoch(self.time_provider.duration_since_epoch());
@@ -664,15 +695,13 @@ where
 		headers.push(("x-lsps5-timestamp".into(), timestamp.to_rfc3339()));
 		headers.push(("x-lsps5-signature".into(), signature_hex));
 
-		event_queue_notifier.enqueue(LSPS5ServiceEvent::SendWebhookNotification {
+		Ok(event_queue_notifier.try_enqueue(LSPS5ServiceEvent::SendWebhookNotification {
 			counterparty_node_id,
 			app_name,
 			url,
 			notification,
 			headers,
-		});
-
-		Ok(())
+		}))
 	}
 
 	fn sign_notification(
