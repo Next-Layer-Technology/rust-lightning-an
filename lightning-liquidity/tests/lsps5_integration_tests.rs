@@ -1858,3 +1858,244 @@ fn lsps5_service_persist_resets_in_flight_counter_on_io_error() {
 		res2,
 	);
 }
+
+#[derive(Clone)]
+struct CountingFailableNodeSigner<'a> {
+	inner: &'a lightning::util::test_utils::TestKeysInterface,
+	sign_message_calls: Arc<std::sync::atomic::AtomicUsize>,
+	fail_from_call: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl<'a> CountingFailableNodeSigner<'a> {
+	fn new(inner: &'a lightning::util::test_utils::TestKeysInterface) -> Self {
+		Self {
+			inner,
+			sign_message_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+			fail_from_call: Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX)),
+		}
+	}
+
+	fn reset_calls(&self) {
+		self.sign_message_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+	}
+
+	fn calls(&self) -> usize {
+		self.sign_message_calls.load(std::sync::atomic::Ordering::SeqCst)
+	}
+
+	fn set_fail_from_call(&self, call_index: usize) {
+		self.fail_from_call.store(call_index, std::sync::atomic::Ordering::SeqCst);
+	}
+}
+
+impl<'a> lightning::sign::NodeSigner for CountingFailableNodeSigner<'a> {
+	fn get_expanded_key(&self) -> lightning::ln::inbound_payment::ExpandedKey {
+		self.inner.get_expanded_key()
+	}
+
+	fn get_peer_storage_key(&self) -> lightning::sign::PeerStorageKey {
+		self.inner.get_peer_storage_key()
+	}
+
+	fn get_receive_auth_key(&self) -> lightning::sign::ReceiveAuthKey {
+		self.inner.get_receive_auth_key()
+	}
+
+	fn get_node_id(
+		&self, recipient: lightning::sign::Recipient,
+	) -> Result<bitcoin::secp256k1::PublicKey, ()> {
+		self.inner.get_node_id(recipient)
+	}
+
+	fn ecdh(
+		&self, recipient: lightning::sign::Recipient, other_key: &bitcoin::secp256k1::PublicKey,
+		tweak: Option<&bitcoin::secp256k1::Scalar>,
+	) -> Result<bitcoin::secp256k1::ecdh::SharedSecret, ()> {
+		self.inner.ecdh(recipient, other_key, tweak)
+	}
+
+	fn sign_invoice(
+		&self, invoice: &lightning_invoice::RawBolt11Invoice, recipient: lightning::sign::Recipient,
+	) -> Result<bitcoin::secp256k1::ecdsa::RecoverableSignature, ()> {
+		self.inner.sign_invoice(invoice, recipient)
+	}
+
+	fn sign_bolt12_invoice(
+		&self, invoice: &lightning::offers::invoice::UnsignedBolt12Invoice,
+	) -> Result<bitcoin::secp256k1::schnorr::Signature, ()> {
+		self.inner.sign_bolt12_invoice(invoice)
+	}
+
+	fn sign_gossip_message(
+		&self, msg: lightning::ln::msgs::UnsignedGossipMessage,
+	) -> Result<bitcoin::secp256k1::ecdsa::Signature, ()> {
+		self.inner.sign_gossip_message(msg)
+	}
+
+	fn sign_message(&self, msg: &[u8]) -> Result<String, ()> {
+		let call_index = self.sign_message_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+		if call_index >= self.fail_from_call.load(std::sync::atomic::Ordering::SeqCst) {
+			return Err(());
+		}
+		self.inner.sign_message(msg)
+	}
+}
+
+#[test]
+fn queue_liquidity_management_request_signs_once_and_reports_outcome() {
+	use lightning_liquidity::events::MAX_EVENT_QUEUE_SIZE;
+	use lightning_liquidity::lsps5::service::LiquidityManagementRequestQueueOutcome;
+
+	let mock_time_provider = Arc::new(MockTimeProvider::new(1000));
+	let time_provider: Arc<dyn TimeProvider + Send + Sync> =
+		Arc::<MockTimeProvider>::clone(&mock_time_provider);
+	let chanmon_cfgs = create_chanmon_cfgs(2);
+	let node_cfgs = create_node_cfgs(2, &chanmon_cfgs);
+	let node_chanmgrs = create_node_chanmgrs(2, &node_cfgs, &[None, None]);
+	let nodes = create_network(2, &node_cfgs, &node_chanmgrs);
+
+	let node_signer = CountingFailableNodeSigner::new(nodes[0].keys_manager);
+	let service_config = LiquidityServiceConfig {
+		lsps1_service_config: None,
+		lsps2_service_config: None,
+		lsps5_service_config: Some(LSPS5ServiceConfig::default()),
+		advertise_service: true,
+	};
+	let client_config = LiquidityClientConfig {
+		lsps1_client_config: None,
+		lsps2_client_config: None,
+		lsps5_client_config: Some(LSPS5ClientConfig::default()),
+	};
+
+	let service_lm = LiquidityManagerSync::new_with_custom_time_provider(
+		nodes[0].keys_manager,
+		node_signer.clone(),
+		nodes[0].node,
+		Arc::new(TestStore::new(false)),
+		nodes[0].tx_broadcaster,
+		Some(service_config),
+		None,
+		Arc::clone(&time_provider),
+	)
+	.unwrap();
+
+	let client_lm = LiquidityManagerSync::new_with_custom_time_provider(
+		nodes[1].keys_manager,
+		nodes[1].keys_manager,
+		nodes[1].node,
+		Arc::new(TestStore::new(false)),
+		nodes[1].tx_broadcaster,
+		None,
+		Some(client_config),
+		time_provider,
+	)
+	.unwrap();
+
+	create_chan_between_nodes(&nodes[0], &nodes[1]);
+	let service_node_id = nodes[0].node.get_our_node_id();
+	let client_node_id = nodes[1].node.get_our_node_id();
+	let service_handler = service_lm.lsps5_service_handler().unwrap();
+	let client_handler = client_lm.lsps5_client_handler().unwrap();
+
+	// Client with no webhooks returns NoWebhooks without signing.
+	assert_eq!(
+		service_handler.queue_liquidity_management_request(client_node_id),
+		Ok(LiquidityManagementRequestQueueOutcome::NoWebhooks),
+	);
+	assert_eq!(node_signer.calls(), 0);
+
+	let webhooks = [
+		("App One", "https://www.example.org/push-one"),
+		("App Two", "https://www.example.org/push-two"),
+	];
+	for (app_name, webhook_url) in &webhooks {
+		client_handler
+			.set_webhook(service_node_id, app_name.to_string(), webhook_url.to_string())
+			.unwrap();
+		let (_, request) = client_lm.get_and_clear_pending_msg().into_iter().next().unwrap();
+		service_lm.handle_custom_message(request, client_node_id).unwrap();
+		let _ = service_lm.next_event().unwrap();
+		let (_, response) = service_lm.get_and_clear_pending_msg().into_iter().next().unwrap();
+		client_lm.handle_custom_message(response, service_node_id).unwrap();
+		let _ = client_lm.next_event().unwrap();
+	}
+
+	// Allow only a single sign_message call: multi-webhook notification must sign once
+	// before enqueuing so a later webhook can never fail signing after an earlier one
+	// was already admitted to the queue.
+	node_signer.reset_calls();
+	node_signer.set_fail_from_call(1);
+	assert_eq!(
+		service_handler.queue_liquidity_management_request(client_node_id),
+		Ok(LiquidityManagementRequestQueueOutcome::Queued),
+	);
+	assert_eq!(node_signer.calls(), 1);
+
+	let mut seen = Vec::new();
+	for _ in 0..webhooks.len() {
+		match service_lm.next_event().unwrap() {
+			LiquidityEvent::LSPS5Service(LSPS5ServiceEvent::SendWebhookNotification {
+				url,
+				notification,
+				headers,
+				..
+			}) => {
+				assert_eq!(
+					notification.method,
+					WebhookNotificationMethod::LSPS5LiquidityManagementRequest
+				);
+				let (timestamp, signature) = extract_ts_sig(&headers);
+				seen.push((url.as_str().to_string(), timestamp, signature, notification));
+			},
+			other => panic!("Expected SendWebhookNotification event, got {:?}", other),
+		}
+	}
+	assert!(service_lm.next_event().is_none());
+	assert_eq!(seen[0].1, seen[1].1);
+	assert_eq!(seen[0].2, seen[1].2);
+	let validator = LSPS5Validator::new();
+	assert!(validator.validate(service_node_id, &seen[0].1, &seen[0].2, &seen[0].3).is_ok());
+
+	// If signing fails up front, nothing is enqueued and cooldown is not set.
+	mock_time_provider.advance_time(NOTIFICATION_COOLDOWN_TIME.as_secs() + 1);
+	node_signer.reset_calls();
+	node_signer.set_fail_from_call(0);
+	assert_eq!(
+		service_handler.queue_liquidity_management_request(client_node_id),
+		Err(LSPS5ProtocolError::UnknownError),
+	);
+	assert_eq!(node_signer.calls(), 1);
+	assert!(service_lm.next_event().is_none());
+
+	// Immediate retry once signing recovers succeeds without waiting out cooldown.
+	node_signer.reset_calls();
+	node_signer.set_fail_from_call(usize::MAX);
+	assert_eq!(
+		service_handler.queue_liquidity_management_request(client_node_id),
+		Ok(LiquidityManagementRequestQueueOutcome::Queued),
+	);
+	assert_eq!(node_signer.calls(), 1);
+	assert_eq!(service_lm.get_and_clear_pending_events().len(), webhooks.len());
+
+	// Fill the event queue to capacity and confirm QueueFull does not set cooldown.
+	let mut queued_events = 0;
+	while queued_events < MAX_EVENT_QUEUE_SIZE {
+		mock_time_provider.advance_time(NOTIFICATION_COOLDOWN_TIME.as_secs() + 1);
+		assert_eq!(
+			service_handler.queue_liquidity_management_request(client_node_id),
+			Ok(LiquidityManagementRequestQueueOutcome::Queued),
+		);
+		queued_events += webhooks.len();
+	}
+	mock_time_provider.advance_time(NOTIFICATION_COOLDOWN_TIME.as_secs() + 1);
+	assert_eq!(
+		service_handler.queue_liquidity_management_request(client_node_id),
+		Ok(LiquidityManagementRequestQueueOutcome::QueueFull),
+	);
+	assert_eq!(service_lm.get_and_clear_pending_events().len(), MAX_EVENT_QUEUE_SIZE);
+	assert_eq!(
+		service_handler.queue_liquidity_management_request(client_node_id),
+		Ok(LiquidityManagementRequestQueueOutcome::Queued),
+	);
+	assert_eq!(service_lm.get_and_clear_pending_events().len(), webhooks.len());
+}

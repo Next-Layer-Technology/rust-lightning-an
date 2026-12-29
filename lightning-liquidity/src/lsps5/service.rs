@@ -522,7 +522,18 @@ where
 		&self, client_node_id: PublicKey, app_name: LSPS5AppName, url: LSPS5WebhookUrl,
 	) -> Result<(), LSPS5ProtocolError> {
 		let notification = WebhookNotification::webhook_registered();
-		self.send_notification(client_node_id, app_name, url, notification).map(|_| ())
+		let timestamp =
+			LSPSDateTime::new_from_duration_since_epoch(self.time_provider.duration_since_epoch());
+		let headers = self.build_signed_notification_headers(&notification, &timestamp)?;
+		let event_queue_notifier = self.event_queue.notifier();
+		event_queue_notifier.enqueue(LSPS5ServiceEvent::SendWebhookNotification {
+			counterparty_node_id: client_node_id,
+			app_name,
+			url,
+			notification,
+			headers,
+		});
+		Ok(())
 	}
 
 	/// Notify the LSP service that the client has one or more incoming payments pending.
@@ -658,14 +669,18 @@ where
 			}
 		}
 
+		let headers = self.build_signed_notification_headers(&notification, &now)?;
+		let event_queue_notifier = self.event_queue.notifier();
+
 		let mut queued = false;
 		for (app_name, webhook) in peer_state.webhooks_mut().iter_mut() {
-			if self.send_notification(
-				client_id,
-				app_name.clone(),
-				webhook.url.clone(),
-				notification.clone(),
-			)? {
+			if event_queue_notifier.try_enqueue(LSPS5ServiceEvent::SendWebhookNotification {
+				counterparty_node_id: client_id,
+				app_name: app_name.clone(),
+				url: webhook.url.clone(),
+				notification: notification.clone(),
+				headers: headers.clone(),
+			}) {
 				webhook.last_used = now;
 				webhook.last_notification_sent = Some(now);
 				queued = true;
@@ -678,15 +693,10 @@ where
 		})
 	}
 
-	fn send_notification(
-		&self, counterparty_node_id: PublicKey, app_name: LSPS5AppName, url: LSPS5WebhookUrl,
-		notification: WebhookNotification,
-	) -> Result<bool, LSPS5ProtocolError> {
-		let event_queue_notifier = self.event_queue.notifier();
-		let timestamp =
-			LSPSDateTime::new_from_duration_since_epoch(self.time_provider.duration_since_epoch());
-
-		let signature_hex = self.sign_notification(&notification, &timestamp)?;
+	fn build_signed_notification_headers(
+		&self, notification: &WebhookNotification, timestamp: &LSPSDateTime,
+	) -> Result<Vec<(String, String)>, LSPS5ProtocolError> {
+		let signature_hex = self.sign_notification(notification, timestamp)?;
 
 		let mut headers: Vec<(String, String)> = [("Content-Type", "application/json")]
 			.into_iter()
@@ -695,13 +705,7 @@ where
 		headers.push(("x-lsps5-timestamp".into(), timestamp.to_rfc3339()));
 		headers.push(("x-lsps5-signature".into(), signature_hex));
 
-		Ok(event_queue_notifier.try_enqueue(LSPS5ServiceEvent::SendWebhookNotification {
-			counterparty_node_id,
-			app_name,
-			url,
-			notification,
-			headers,
-		}))
+		Ok(headers)
 	}
 
 	fn sign_notification(
