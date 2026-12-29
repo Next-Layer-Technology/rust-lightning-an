@@ -161,13 +161,17 @@ pub(crate) struct EventQueueNotifierGuard<'a, K: KVStore + Clone>(&'a EventQueue
 
 impl<'a, K: KVStore + Clone> EventQueueNotifierGuard<'a, K> {
 	pub fn enqueue<E: Into<LiquidityEvent>>(&self, event: E) {
+		self.try_enqueue(event);
+	}
+
+	pub fn try_enqueue<E: Into<LiquidityEvent>>(&self, event: E) -> bool {
 		let mut state_lock = self.0.state.lock().unwrap();
-		if state_lock.queue.len() < MAX_EVENT_QUEUE_SIZE {
-			state_lock.queue.push_back(event.into());
-			state_lock.needs_persist = true;
-		} else {
-			return;
+		if state_lock.queue.len() >= MAX_EVENT_QUEUE_SIZE {
+			return false;
 		}
+		state_lock.queue.push_back(event.into());
+		state_lock.needs_persist = true;
+		true
 	}
 }
 
@@ -341,6 +345,15 @@ mod tests {
 		assert_eq!(event_queue.next_event_async().await, expected_event);
 		assert_eq!(event_queue.next_event(), Some(expected_event.clone()));
 		assert_eq!(event_queue.next_event(), None);
+
+		{
+			let guard = event_queue.notifier();
+			for _ in 0..MAX_EVENT_QUEUE_SIZE {
+				assert!(guard.try_enqueue(expected_event.clone()));
+			}
+			assert!(!guard.try_enqueue(expected_event.clone()));
+		}
+		assert_eq!(event_queue.get_and_clear_pending_events().len(), MAX_EVENT_QUEUE_SIZE);
 
 		// Check `next_event_async` won't return if the queue is empty and always rather timeout.
 		tokio::select! {
