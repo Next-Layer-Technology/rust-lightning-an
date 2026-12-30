@@ -5481,7 +5481,7 @@ impl<
 		}
 		let logger = WithChannelContext::from(&self.logger, &chan.context, None);
 		log_trace!(logger, "Attempting to generate broadcast channel update",);
-		self.get_channel_update_for_unicast(chan)
+		self.build_channel_update(chan)
 	}
 
 	/// Gets the current [`channel_update`] for the given channel (as well as our and our
@@ -5496,8 +5496,20 @@ impl<
 	///
 	/// [`channel_update`]: msgs::ChannelUpdate
 	/// [`internal_closing_signed`]: Self::internal_closing_signed
-	#[rustfmt::skip]
 	fn get_channel_update_for_unicast(
+		&self, chan: &mut FundedChannel<SP>,
+	) -> Result<(msgs::ChannelUpdate, NodeId, NodeId), LightningError> {
+		if !chan.context.should_announce() {
+			// Private channels may become usable before a new block arrives. Use the current
+			// time so peers can accept the update even during zero-conf opens or catch-up.
+			let now = self.duration_since_epoch().as_secs().min(u32::MAX as u64) as u32;
+			chan.context.advance_update_time_counter(now);
+		}
+		self.build_channel_update(chan)
+	}
+
+	#[rustfmt::skip]
+	fn build_channel_update(
 		&self, chan: &FundedChannel<SP>,
 	) -> Result<(msgs::ChannelUpdate, NodeId, NodeId), LightningError> {
 		let logger = WithChannelContext::from(&self.logger, &chan.context, None);
@@ -7346,7 +7358,7 @@ impl<
 				if !channel.context_mut().update_config(&config) {
 					continue;
 				}
-				if let Some(channel) = channel.as_funded() {
+				if let Some(channel) = channel.as_funded_mut() {
 					if let Ok((msg, node_id_1, node_id_2)) = self.get_channel_update_for_broadcast(channel) {
 						let mut pending_broadcast_messages = self.pending_broadcast_messages.lock().unwrap();
 						pending_broadcast_messages.push(MessageSendEvent::BroadcastChannelUpdate { msg, node_id_1, node_id_2 });
@@ -16450,7 +16462,7 @@ impl<
 		let last_best_block_height = self.best_block.read().unwrap().height;
 		let block_time = header.time;
 		self.do_chain_event(Some(height), |channel| {
-			channel.apply_confirmed_block_time(block_time);
+			channel.context.advance_update_time_counter(block_time);
 			channel.transactions_confirmed(
 				&block_hash, height, last_best_block_height, txdata, self.chain_hash, &self.node_signer,
 				&self.config.read().unwrap(),

@@ -875,6 +875,7 @@ fn test_0conf_channel_with_async_monitor() {
 	assert!(nodes[0].tx_broadcaster.txn_broadcasted.lock().unwrap().is_empty());
 
 	assert!(nodes[0].node.get_and_clear_pending_msg_events().is_empty());
+	let now = nodes[0].node.duration_since_epoch().as_secs();
 	nodes[0].chain_monitor.complete_sole_pending_chan_update(&channel_id);
 
 	let events = nodes[0].node.get_and_clear_pending_events();
@@ -918,6 +919,9 @@ fn test_0conf_channel_with_async_monitor() {
 		},
 		_ => panic!("Unexpected event"),
 	};
+
+	assert!(u64::from(as_channel_update.contents.timestamp) >= now);
+	assert!(u64::from(bs_channel_update.contents.timestamp) >= now);
 
 	chanmon_cfgs[0].persister.set_update_ret(ChannelMonitorUpdateStatus::Completed);
 	chanmon_cfgs[1].persister.set_update_ret(ChannelMonitorUpdateStatus::Completed);

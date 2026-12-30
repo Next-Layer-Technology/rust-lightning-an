@@ -10339,10 +10339,9 @@ fn test_dup_htlc_claim_onchain_and_offchain() {
 }
 
 #[xtest(feature = "_externalize_tests")]
-pub fn test_private_channel_update_uses_block_time_on_funding_confirmation() {
+pub fn test_private_channel_update_uses_current_time_on_funding_confirmation() {
 	// A private channel's first `channel_update` can be built in the same call that confirms the
-	// funding transaction. It must carry a timestamp taken from the confirming block, not the
-	// small initial counter, because peers such as Core Lightning reject timestamps like 2.
+	// funding transaction. An old confirming block must not make that update look stale.
 	let chanmon_cfgs = create_chanmon_cfgs(2);
 	let node_cfgs = create_node_cfgs(2, &chanmon_cfgs);
 	let mut cfg = test_default_channel_config();
@@ -10358,8 +10357,9 @@ pub fn test_private_channel_update_uses_block_time_on_funding_confirmation() {
 		create_chan_between_nodes_with_value_init(&nodes[0], &nodes[1], channel_value, 0);
 	nodes[0].tx_broadcaster.clear();
 
-	// Confirm the funding transaction in a block whose time is a realistic wall clock time.
-	let block_time: u32 = 1_800_000_000;
+	// Simulate discovering a month-old funding block during catch-up.
+	let now = nodes[0].node.duration_since_epoch().as_secs() as u32;
+	let block_time = now.saturating_sub(30 * 24 * 60 * 60);
 	let height = core::cmp::max(nodes[0].best_block_info().1, nodes[1].best_block_info().1) + 1;
 	let header = create_dummy_header(nodes[0].best_block_info().0, block_time);
 	// The peer confirms first and its channel_ready reaches us, so that our own channel_ready
@@ -10375,8 +10375,8 @@ pub fn test_private_channel_update_uses_block_time_on_funding_confirmation() {
 			assert_eq!(node_id, node_b_id);
 			saw_update = true;
 			assert!(
-				msg.contents.timestamp >= block_time,
-				"channel_update timestamp {} is below the confirming block time",
+				msg.contents.timestamp >= now,
+				"channel_update timestamp {} is older than the current time {now}",
 				msg.contents.timestamp
 			);
 		}
