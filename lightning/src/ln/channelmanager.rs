@@ -16448,7 +16448,9 @@ impl<
 			PersistenceNotifierGuard::optionally_notify_skipping_background_events(
 				self, || -> NotifyOption { NotifyOption::DoPersist });
 		let last_best_block_height = self.best_block.read().unwrap().height;
+		let block_time = header.time;
 		self.do_chain_event(Some(height), |channel| {
+			channel.apply_confirmed_block_time(block_time);
 			channel.transactions_confirmed(
 				&block_hash, height, last_best_block_height, txdata, self.chain_hash, &self.node_signer,
 				&self.config.read().unwrap(),

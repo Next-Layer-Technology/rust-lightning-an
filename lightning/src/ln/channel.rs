@@ -12511,6 +12511,15 @@ where
 		Some((splice_locked, splice_promotion))
 	}
 
+	/// Raises the channel's update timestamp to at least the time of a block that was just
+	/// connected. The timestamp starts at a small counter value; a `channel_update` built before
+	/// any block time has been applied (for example the first private update, built when the
+	/// funding transaction confirms) would otherwise carry a timestamp such as 2, which peers
+	/// such as Core Lightning reject as unreasonable.
+	pub fn apply_confirmed_block_time(&mut self, block_time: u32) {
+		self.context.update_time_counter = cmp::max(self.context.update_time_counter, block_time);
+	}
+
 	/// When a transaction is confirmed, we check whether it is or spends the funding transaction
 	/// In the first case, we store the confirmation height and calculating the short channel id.
 	/// In the second, we simply return an Err indicating we need to be force-closed now.
