@@ -10337,3 +10337,51 @@ fn test_dup_htlc_claim_onchain_and_offchain() {
 	// which calls claim_funds_internal a second time.
 	connect_blocks(&nodes[1], ANTI_REORG_DELAY);
 }
+
+#[xtest(feature = "_externalize_tests")]
+pub fn test_private_channel_update_uses_current_time_on_funding_confirmation() {
+	// A private channel's first `channel_update` can be built in the same call that confirms the
+	// funding transaction. An old confirming block must not make that update look stale.
+	let chanmon_cfgs = create_chanmon_cfgs(2);
+	let node_cfgs = create_node_cfgs(2, &chanmon_cfgs);
+	let mut cfg = test_default_channel_config();
+	cfg.channel_handshake_config.minimum_depth = 1;
+	cfg.channel_handshake_config.announce_for_forwarding = false;
+	let node_chanmgrs = create_node_chanmgrs(2, &node_cfgs, &[Some(cfg.clone()), Some(cfg)]);
+	let nodes = create_network(2, &node_cfgs, &node_chanmgrs);
+	let node_a_id = nodes[0].node.get_our_node_id();
+	let node_b_id = nodes[1].node.get_our_node_id();
+
+	let channel_value = 100_000;
+	let funding_tx =
+		create_chan_between_nodes_with_value_init(&nodes[0], &nodes[1], channel_value, 0);
+	nodes[0].tx_broadcaster.clear();
+
+	// Simulate discovering a month-old funding block during catch-up.
+	let now = nodes[0].node.duration_since_epoch().as_secs() as u32;
+	let block_time = now.saturating_sub(30 * 24 * 60 * 60);
+	let height = core::cmp::max(nodes[0].best_block_info().1, nodes[1].best_block_info().1) + 1;
+	let header = create_dummy_header(nodes[0].best_block_info().0, block_time);
+	// The peer confirms first and its channel_ready reaches us, so that our own channel_ready
+	// is sent together with the first private channel_update when we confirm.
+	nodes[1].node.transactions_confirmed(&header, &[(0, &funding_tx)], height);
+	let bs_ready = get_event_msg!(nodes[1], MessageSendEvent::SendChannelReady, node_a_id);
+	nodes[0].node.handle_channel_ready(node_b_id, &bs_ready);
+	nodes[0].node.transactions_confirmed(&header, &[(0, &funding_tx)], height);
+
+	let mut saw_update = false;
+	for ev in nodes[0].node.get_and_clear_pending_msg_events() {
+		if let MessageSendEvent::SendChannelUpdate { node_id, msg } = ev {
+			assert_eq!(node_id, node_b_id);
+			saw_update = true;
+			assert!(
+				msg.contents.timestamp >= now,
+				"channel_update timestamp {} is older than the current time {now}",
+				msg.contents.timestamp
+			);
+		}
+	}
+	assert!(saw_update, "expected a private channel_update when the funding transaction confirmed");
+	expect_channel_ready_event(&nodes[0], &node_b_id);
+	nodes[1].node.get_and_clear_pending_msg_events();
+}

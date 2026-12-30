@@ -2956,6 +2956,9 @@ pub struct ChannelManager<
 	/// very far in the past, and can only ever be up to two hours in the future.
 	highest_seen_timestamp: AtomicUsize,
 
+	#[cfg(not(feature = "std"))]
+	channel_update_clock: AtomicUsize,
+
 	/// The bulk of our storage. Currently the `per_peer_state` stores our channels on a per-peer
 	/// basis, as well as the peer's latest features.
 	///
@@ -3837,6 +3840,8 @@ impl<
 			inbound_payment_id_secret: entropy_source.get_secure_random_bytes(),
 
 			highest_seen_timestamp: AtomicUsize::new(current_timestamp as usize),
+			#[cfg(not(feature = "std"))]
+			channel_update_clock: AtomicUsize::new(0),
 
 			per_peer_state: FairRwLock::new(new_hash_map()),
 
@@ -5481,7 +5486,7 @@ impl<
 		}
 		let logger = WithChannelContext::from(&self.logger, &chan.context, None);
 		log_trace!(logger, "Attempting to generate broadcast channel update",);
-		self.get_channel_update_for_unicast(chan)
+		self.build_channel_update(chan)
 	}
 
 	/// Gets the current [`channel_update`] for the given channel (as well as our and our
@@ -5496,8 +5501,22 @@ impl<
 	///
 	/// [`channel_update`]: msgs::ChannelUpdate
 	/// [`internal_closing_signed`]: Self::internal_closing_signed
-	#[rustfmt::skip]
 	fn get_channel_update_for_unicast(
+		&self, chan: &mut FundedChannel<SP>,
+	) -> Result<(msgs::ChannelUpdate, NodeId, NodeId), LightningError> {
+		if !chan.context.should_announce() {
+			// Private channels may become usable before a new block arrives. Use the current
+			// time so peers can accept the update even during zero-conf opens or catch-up.
+			let now = self.duration_since_epoch().as_secs().min(u32::MAX as u64) as u32;
+			#[cfg(not(feature = "std"))]
+			let now = now.max(self.channel_update_clock.load(Ordering::Acquire) as u32);
+			chan.context.advance_update_time_counter(now);
+		}
+		self.build_channel_update(chan)
+	}
+
+	#[rustfmt::skip]
+	fn build_channel_update(
 		&self, chan: &FundedChannel<SP>,
 	) -> Result<(msgs::ChannelUpdate, NodeId, NodeId), LightningError> {
 		let logger = WithChannelContext::from(&self.logger, &chan.context, None);
@@ -7346,7 +7365,7 @@ impl<
 				if !channel.context_mut().update_config(&config) {
 					continue;
 				}
-				if let Some(channel) = channel.as_funded() {
+				if let Some(channel) = channel.as_funded_mut() {
 					if let Ok((msg, node_id_1, node_id_2)) = self.get_channel_update_for_broadcast(channel) {
 						let mut pending_broadcast_messages = self.pending_broadcast_messages.lock().unwrap();
 						pending_broadcast_messages.push(MessageSendEvent::BroadcastChannelUpdate { msg, node_id_1, node_id_2 });
@@ -15554,6 +15573,43 @@ impl<
 		self.flow.blinded_paths_for_async_recipient(recipient_id, relative_expiry, peers)
 	}
 
+	/// Sets the trusted Unix time in seconds for private `channel_update` messages in builds
+	/// without `std`. Call this after creating or deserializing the manager, before processing
+	/// peer or chain events. Use [`Self::advance_time_for_channel_updates`] after startup.
+	///
+	/// Returns whether the time was set. A zero timestamp or a timestamp at the upper end of
+	/// the wire format is rejected. Until a time is set, the manager uses its chain clock.
+	#[cfg(not(feature = "std"))]
+	pub fn set_current_time_for_channel_updates(&self, unix_time: u32) -> bool {
+		if unix_time == 0 || unix_time == u32::MAX {
+			return false;
+		}
+		self.channel_update_clock.store(unix_time as usize, Ordering::Release);
+		true
+	}
+
+	/// Advances the clock for private `channel_update` messages in builds without `std`.
+	/// Supply the whole seconds elapsed since setting or last advancing it, measured with a
+	/// monotonic timer. This keeps wall-clock adjustments from affecting update timestamps.
+	///
+	/// Returns whether the clock was advanced. A clock that has yet to be set, or a resulting
+	/// timestamp at or beyond the upper end of the wire format, leaves the clock unchanged.
+	#[cfg(not(feature = "std"))]
+	pub fn advance_time_for_channel_updates(&self, elapsed_seconds: u32) -> bool {
+		self.channel_update_clock
+			.fetch_update(Ordering::AcqRel, Ordering::Acquire, |previous| {
+				let previous = previous as u32;
+				if previous == 0 {
+					return None;
+				}
+				previous
+					.checked_add(elapsed_seconds)
+					.filter(|&next| next < u32::MAX)
+					.map(|next| next as usize)
+			})
+			.is_ok()
+	}
+
 	pub(super) fn duration_since_epoch(&self) -> Duration {
 		#[cfg(any(not(feature = "std"), fuzzing))]
 		let now = Duration::from_secs(self.highest_seen_timestamp.load(Ordering::Acquire) as u64);
@@ -16449,7 +16505,9 @@ impl<
 			PersistenceNotifierGuard::optionally_notify_skipping_background_events(
 				self, || -> NotifyOption { NotifyOption::DoPersist });
 		let last_best_block_height = self.best_block.read().unwrap().height;
+		let block_time = header.time;
 		self.do_chain_event(Some(height), |channel| {
+			channel.context.advance_update_time_counter(block_time);
 			channel.transactions_confirmed(
 				&block_hash, height, last_best_block_height, txdata, self.chain_hash, &self.node_signer,
 				&self.config.read().unwrap(),
@@ -20808,6 +20866,8 @@ impl<
 			secp_ctx,
 
 			highest_seen_timestamp: AtomicUsize::new(highest_seen_timestamp as usize),
+			#[cfg(not(feature = "std"))]
+			channel_update_clock: AtomicUsize::new(0),
 
 			per_peer_state: FairRwLock::new(per_peer_state),
 

@@ -4918,6 +4918,15 @@ impl<SP: SignerProvider> ChannelContext<SP> {
 		self.update_time_counter
 	}
 
+	/// Advances the gossip timestamp without rolling it back if the clock moves backwards.
+	pub fn advance_update_time_counter(&mut self, timestamp: u32) {
+		self.update_time_counter = cmp::max(self.update_time_counter, timestamp);
+	}
+
+	fn increment_update_time_counter(&mut self) {
+		self.update_time_counter = self.update_time_counter.saturating_add(1);
+	}
+
 	pub fn get_latest_monitor_update_id(&self) -> u64 {
 		self.latest_monitor_update_id
 	}
@@ -5493,7 +5502,7 @@ impl<SP: SignerProvider> ChannelContext<SP> {
 			self.prev_config = Some((self.config.options, 0));
 			// Update the counter, which backs the ChannelUpdate timestamp, to allow the relay
 			// policy change to propagate throughout the network.
-			self.update_time_counter += 1;
+			self.increment_update_time_counter();
 		}
 		self.config.options = *config;
 		did_channel_update
@@ -6787,7 +6796,7 @@ impl<SP: SignerProvider> ChannelContext<SP> {
 		}
 
 		self.channel_state = ChannelState::ShutdownComplete;
-		self.update_time_counter += 1;
+		self.increment_update_time_counter();
 		ShutdownResult {
 			closure_reason,
 			monitor_update,
@@ -7029,7 +7038,7 @@ impl<SP: SignerProvider> ChannelContext<SP> {
 						#[cfg(not(fuzzing))]
 						panic!("Client called ChannelManager::funding_transaction_generated with bogus transaction!");
 					}
-					self.update_time_counter += 1;
+					self.increment_update_time_counter();
 					let err_reason = "funding tx had wrong script/value or output index";
 					return Err(ClosureReason::ProcessingError { err: err_reason.to_owned() });
 				} else {
@@ -8340,7 +8349,7 @@ where
 					self.context.channel_state.set_their_channel_ready();
 				} else if flags == AwaitingChannelReadyFlags::OUR_CHANNEL_READY {
 					self.context.channel_state = ChannelState::ChannelReady(self.context.channel_state.with_funded_state_flags_mask().into());
-					self.context.update_time_counter += 1;
+					self.context.increment_update_time_counter();
 				} else {
 					// We're in `WAITING_FOR_BATCH`, so we should wait until we're ready.
 					debug_assert!(flags.is_set(AwaitingChannelReadyFlags::WAITING_FOR_BATCH));
@@ -10435,7 +10444,7 @@ where
 			.try_for_each(|funding| FundedChannel::<SP>::check_remote_fee(funding.get_channel_type(), fee_estimator, msg.feerate_per_kw, Some(self.context.feerate_per_kw), logger))?;
 
 		self.context.pending_update_fee = Some((msg.feerate_per_kw, FeeUpdateState::RemoteAnnounced));
-		self.context.update_time_counter += 1;
+		self.context.increment_update_time_counter();
 		Ok(())
 	}
 
@@ -11599,7 +11608,7 @@ where
 		// From here on out, we may not fail!
 
 		self.context.channel_state.set_remote_shutdown_sent();
-		self.context.update_time_counter += 1;
+		self.context.increment_update_time_counter();
 
 		let monitor_update = if update_shutdown_script {
 			self.context.latest_monitor_update_id += 1;
@@ -11647,7 +11656,7 @@ where
 		});
 
 		self.context.channel_state.set_local_shutdown_sent();
-		self.context.update_time_counter += 1;
+		self.context.increment_update_time_counter();
 
 		let splice_funding_failed = self.abandon_quiescent_action();
 
@@ -11828,7 +11837,7 @@ where
 				let tx =
 					self.build_signed_closing_transaction(&mut closing_tx, &msg.signature, &sig);
 				self.context.channel_state = ChannelState::ShutdownComplete;
-				self.context.update_time_counter += 1;
+				self.context.increment_update_time_counter();
 				return Ok((None, Some((tx, shutdown_result))));
 			}
 		}
@@ -11853,7 +11862,7 @@ where
 					logger,
 				);
 				let signed_tx_shutdown = if $new_fee == msg.fee_satoshis {
-					self.context.update_time_counter += 1;
+					self.context.increment_update_time_counter();
 					self.context.last_received_closing_sig = Some(msg.signature.clone());
 					if let Some(ClosingSigned { signature, .. }) = &closing_signed {
 						let shutdown_result = self.shutdown_result_coop_close();
@@ -12190,7 +12199,7 @@ where
 	}
 
 	pub fn set_channel_update_status(&mut self, status: ChannelUpdateStatus) {
-		self.context.update_time_counter += 1;
+		self.context.increment_update_time_counter();
 		self.context.channel_update_status = status;
 	}
 
@@ -12210,7 +12219,7 @@ where
 			true
 		} else if matches!(self.context.channel_state, ChannelState::AwaitingChannelReady(f) if f.clone().clear(FundedStateFlags::ALL.into()) == AwaitingChannelReadyFlags::THEIR_CHANNEL_READY) {
 			self.context.channel_state = ChannelState::ChannelReady(self.context.channel_state.with_funded_state_flags_mask().into());
-			self.context.update_time_counter += 1;
+			self.context.increment_update_time_counter();
 			true
 		} else if matches!(self.context.channel_state, ChannelState::AwaitingChannelReady(f) if f.clone().clear(FundedStateFlags::ALL.into()) == AwaitingChannelReadyFlags::OUR_CHANNEL_READY) {
 			// We got a reorg but not enough to trigger a force close, just ignore.
@@ -12686,7 +12695,7 @@ where
 		let timed_out_htlcs = self.remove_timed_out_holding_cell_htlcs(height);
 
 		if let Some(time) = highest_header_time {
-			self.context.update_time_counter = cmp::max(self.context.update_time_counter, time);
+			self.context.advance_update_time_counter(time);
 		}
 
 		// Check if the funding transaction was unconfirmed
@@ -15072,7 +15081,7 @@ where
 		self.context.target_closing_feerate_sats_per_kw = target_feerate_sats_per_kw;
 		self.context.channel_state.set_local_shutdown_sent();
 		self.context.local_initiated_shutdown = Some(());
-		self.context.update_time_counter += 1;
+		self.context.increment_update_time_counter();
 
 		let monitor_update = if update_shutdown_script {
 			self.context.latest_monitor_update_id += 1;
