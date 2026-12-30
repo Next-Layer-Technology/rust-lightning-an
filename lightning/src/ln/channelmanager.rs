@@ -2956,6 +2956,9 @@ pub struct ChannelManager<
 	/// very far in the past, and can only ever be up to two hours in the future.
 	highest_seen_timestamp: AtomicUsize,
 
+	#[cfg(not(feature = "std"))]
+	channel_update_clock: AtomicUsize,
+
 	/// The bulk of our storage. Currently the `per_peer_state` stores our channels on a per-peer
 	/// basis, as well as the peer's latest features.
 	///
@@ -3837,6 +3840,8 @@ impl<
 			inbound_payment_id_secret: entropy_source.get_secure_random_bytes(),
 
 			highest_seen_timestamp: AtomicUsize::new(current_timestamp as usize),
+			#[cfg(not(feature = "std"))]
+			channel_update_clock: AtomicUsize::new(0),
 
 			per_peer_state: FairRwLock::new(new_hash_map()),
 
@@ -5503,6 +5508,8 @@ impl<
 			// Private channels may become usable before a new block arrives. Use the current
 			// time so peers can accept the update even during zero-conf opens or catch-up.
 			let now = self.duration_since_epoch().as_secs().min(u32::MAX as u64) as u32;
+			#[cfg(not(feature = "std"))]
+			let now = now.max(self.channel_update_clock.load(Ordering::Acquire) as u32);
 			chan.context.advance_update_time_counter(now);
 		}
 		self.build_channel_update(chan)
@@ -15565,6 +15572,17 @@ impl<
 		self.flow.blinded_paths_for_async_recipient(recipient_id, relative_expiry, peers)
 	}
 
+	/// Supplies the current Unix time in seconds for private `channel_update` messages in
+	/// builds without `std`. Call this after creating or deserializing the manager, before
+	/// processing peer or chain events, and refresh it as the clock advances.
+	///
+	/// This input is kept in memory. Until it is supplied, the manager estimates the time
+	/// from the timestamp passed at construction and the latest block timestamps it has seen.
+	#[cfg(not(feature = "std"))]
+	pub fn set_current_time_for_channel_updates(&self, unix_time: u32) {
+		self.channel_update_clock.fetch_max(unix_time as usize, Ordering::AcqRel);
+	}
+
 	pub(super) fn duration_since_epoch(&self) -> Duration {
 		#[cfg(any(not(feature = "std"), fuzzing))]
 		let now = Duration::from_secs(self.highest_seen_timestamp.load(Ordering::Acquire) as u64);
@@ -20821,6 +20839,8 @@ impl<
 			secp_ctx,
 
 			highest_seen_timestamp: AtomicUsize::new(highest_seen_timestamp as usize),
+			#[cfg(not(feature = "std"))]
+			channel_update_clock: AtomicUsize::new(0),
 
 			per_peer_state: FairRwLock::new(per_peer_state),
 

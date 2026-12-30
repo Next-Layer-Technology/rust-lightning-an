@@ -875,7 +875,17 @@ fn test_0conf_channel_with_async_monitor() {
 	assert!(nodes[0].tx_broadcaster.txn_broadcasted.lock().unwrap().is_empty());
 
 	assert!(nodes[0].node.get_and_clear_pending_msg_events().is_empty());
+	#[cfg(feature = "std")]
 	let now = nodes[0].node.duration_since_epoch().as_secs();
+	#[cfg(not(feature = "std"))]
+	let now = {
+		// The managers have only seen the genesis block. Supply a clock independently of it.
+		let unix_time = 1_800_000_000;
+		for node in &nodes {
+			node.node.set_current_time_for_channel_updates(unix_time);
+		}
+		u64::from(unix_time)
+	};
 	nodes[0].chain_monitor.complete_sole_pending_chan_update(&channel_id);
 
 	let events = nodes[0].node.get_and_clear_pending_events();
