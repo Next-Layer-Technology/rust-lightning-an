@@ -6398,6 +6398,16 @@ fn do_splice_waits_for_initial_commitment_monitor_update_before_releasing_tx_sig
 
 #[test]
 fn test_monitor_restore_sends_tx_signatures_before_splice_locked() {
+	do_test_monitor_restore_sends_tx_signatures_before_splice_locked(true);
+}
+
+#[test]
+fn test_monitor_restore_broadcasts_splice_with_unconfirmed_funding() {
+	do_test_monitor_restore_sends_tx_signatures_before_splice_locked(false);
+}
+
+#[cfg(test)]
+fn do_test_monitor_restore_sends_tx_signatures_before_splice_locked(confirm_initial_funding: bool) {
 	// When a 0-conf splice's RenegotiatedFunding monitor update completes asynchronously after
 	// the counterparty already sent its tx_signatures, restoring the channel releases both our
 	// tx_signatures and, with the signatures exchange now being complete, our 0-conf splice_locked.
@@ -6417,10 +6427,17 @@ fn test_monitor_restore_sends_tx_signatures_before_splice_locked() {
 	// The channel must be 0-conf so that the splice funding, which inherits the channel's
 	// minimum depth, locks as soon as tx_signatures are exchanged.
 	let initial_channel_value_sat = 100_000;
-	let (funding_tx, channel_id) =
-		open_zero_conf_channel_with_value(&nodes[0], &nodes[1], None, initial_channel_value_sat, 0);
-	mine_transaction(&nodes[0], &funding_tx);
-	mine_transaction(&nodes[1], &funding_tx);
+	// Exercise the funding opener as splice initiator in the unconfirmed case: it is the
+	// side that must also rebroadcast the earlier funding transaction on monitor resumption.
+	let (funding_tx, channel_id) = if confirm_initial_funding {
+		open_zero_conf_channel_with_value(&nodes[0], &nodes[1], None, initial_channel_value_sat, 0)
+	} else {
+		open_zero_conf_channel_with_value(&nodes[1], &nodes[0], None, initial_channel_value_sat, 0)
+	};
+	if confirm_initial_funding {
+		mine_transaction(&nodes[0], &funding_tx);
+		mine_transaction(&nodes[1], &funding_tx);
+	}
 	let prev_funding_txid = funding_tx.compute_txid();
 
 	// Node 1 initiates a splice-in. The shared funding input counts towards the splice
@@ -6488,8 +6505,17 @@ fn test_monitor_restore_sends_tx_signatures_before_splice_locked() {
 
 	expect_splice_pending_event(&nodes[1], &node_id_0);
 	let txn = nodes[1].tx_broadcaster.txn_broadcast();
-	assert_eq!(txn.len(), 1, "{txn:?}");
-	let splice_tx = txn[0].clone();
+	// An unconfirmed funding transaction is rebroadcast as well; it must not suppress or
+	// be compared with the distinct, newly signed splice transaction.
+	let splice_tx = if confirm_initial_funding {
+		assert_eq!(txn.len(), 1, "{txn:?}");
+		txn[0].clone()
+	} else {
+		assert_eq!(txn.len(), 2, "{txn:?}");
+		assert_eq!(txn[0], funding_tx, "{txn:?}");
+		assert_ne!(txn[1].compute_txid(), prev_funding_txid, "{txn:?}");
+		txn[1].clone()
+	};
 
 	let msg_events = nodes[1].node.get_and_clear_pending_msg_events();
 	assert_eq!(msg_events.len(), 2, "{msg_events:?}");
@@ -6523,14 +6549,21 @@ fn test_monitor_restore_sends_tx_signatures_before_splice_locked() {
 	expect_channel_ready_event(&nodes[1], &node_id_0);
 	check_added_monitors(&nodes[1], 1);
 	let txn = nodes[1].tx_broadcaster.txn_broadcast();
-	assert!(txn.iter().all(|tx| *tx == splice_tx), "{txn:?}");
+	assert!(
+		txn.iter().all(|tx| *tx == splice_tx || (!confirm_initial_funding && *tx == funding_tx)),
+		"{txn:?}"
+	);
 
 	// The old funding is no longer tracked once the splice is locked on both sides.
 	nodes[0].chain_source.remove_watched_by_txid(prev_funding_txid);
 	nodes[1].chain_source.remove_watched_by_txid(prev_funding_txid);
 
 	// The channel remains usable over the new funding.
-	send_payment(&nodes[0], &[&nodes[1]], 1_000_000);
+	if confirm_initial_funding {
+		send_payment(&nodes[0], &[&nodes[1]], 1_000_000);
+	} else {
+		send_payment(&nodes[1], &[&nodes[0]], 1_000_000);
+	}
 }
 
 #[test]
