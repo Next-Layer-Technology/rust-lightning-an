@@ -13467,6 +13467,14 @@ This indicates a bug inside LDK. Please report this error at https://github.com/
 					// Note that announcement_signatures fails if the channel cannot be announced,
 					// so get_channel_update_for_broadcast will never fail by the time we get here.
 					let update_msg = self.get_channel_update_for_broadcast(chan).unwrap().0;
+					// The counterparty only learns our channel_update from the gossip broadcast
+					// unless we also send it to them directly. If it ignores the broadcast (for
+					// example because it had not finished its own announcement yet), it would
+					// never learn it and could treat the channel as unusable. Send it directly too.
+					peer_state.pending_msg_events.push(MessageSendEvent::SendChannelUpdate {
+						node_id: *counterparty_node_id,
+						msg: update_msg.clone(),
+					});
 					self.pending_broadcast_messages.lock().unwrap().push(
 						MessageSendEvent::BroadcastChannelAnnouncement {
 							msg: announcement_msg,

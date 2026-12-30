@@ -2008,19 +2008,34 @@ pub fn create_chan_between_nodes_with_value_b<'a, 'b, 'c>(
 		get_event_msg!(node_b, MessageSendEvent::SendAnnouncementSignatures, node_a_id);
 	node_b.node.handle_announcement_signatures(node_a_id, &as_funding_msgs.1);
 
+	// Besides the broadcast, the update is also sent straight to the counterparty.
 	let events_7 = node_b.node.get_and_clear_pending_msg_events();
-	assert_eq!(events_7.len(), 1);
-	let (announcement, bs_update) = match events_7[0] {
+	assert_eq!(events_7.len(), 2);
+	let (announcement, bs_update) = match events_7
+		.iter()
+		.find(|e| matches!(e, MessageSendEvent::BroadcastChannelAnnouncement { .. }))
+		.unwrap()
+	{
 		MessageSendEvent::BroadcastChannelAnnouncement { ref msg, ref update_msg } => {
 			(msg, update_msg.clone().unwrap())
 		},
-		_ => panic!("Unexpected event"),
+		_ => unreachable!(),
 	};
+	assert!(events_7.iter().any(|e| match e {
+		MessageSendEvent::SendChannelUpdate { node_id, msg } => {
+			*node_id == node_a_id && *msg == bs_update
+		},
+		_ => false,
+	}));
 
 	node_a.node.handle_announcement_signatures(node_b_id, &bs_announcement_sigs);
 	let events_8 = node_a.node.get_and_clear_pending_msg_events();
-	assert_eq!(events_8.len(), 1);
-	let as_update = match events_8[0] {
+	assert_eq!(events_8.len(), 2);
+	let as_update = match events_8
+		.iter()
+		.find(|e| matches!(e, MessageSendEvent::BroadcastChannelAnnouncement { .. }))
+		.unwrap()
+	{
 		MessageSendEvent::BroadcastChannelAnnouncement { ref msg, ref update_msg } => {
 			assert!(*announcement == *msg);
 			let update_msg = update_msg.clone().unwrap();
@@ -2038,6 +2053,15 @@ pub fn create_chan_between_nodes_with_value_b<'a, 'b, 'c>(
 
 	expect_channel_ready_event(&node_b, &node_a_id);
 	((*announcement).clone(), as_update, bs_update)
+}
+
+/// After handling an `announcement_signatures`, a public channel's update goes out both as a
+/// broadcast and directly to the counterparty. Checks the direct one is there and returns the rest.
+pub fn without_direct_channel_update(events: Vec<MessageSendEvent>) -> Vec<MessageSendEvent> {
+	let (direct, rest): (Vec<_>, Vec<_>) =
+		events.into_iter().partition(|e| matches!(e, MessageSendEvent::SendChannelUpdate { .. }));
+	assert_eq!(direct.len(), 1, "{direct:?}");
+	rest
 }
 
 pub fn create_announced_chan_between_nodes<'a, 'b, 'c: 'd, 'd>(
@@ -5617,11 +5641,16 @@ pub fn reconnect_nodes<'a, 'b, 'c, 'd>(args: ReconnectArgs<'a, 'b, 'c, 'd>) {
 			let announcement_sigs = chan_msgs.4.take().unwrap();
 			node_a.node.handle_announcement_signatures(node_b_id, &announcement_sigs);
 			let msg_events = node_a.node.get_and_clear_pending_msg_events();
-			assert_eq!(msg_events.len(), 1, "{msg_events:?}");
-			if let MessageSendEvent::BroadcastChannelAnnouncement { .. } = msg_events[0] {
-			} else {
-				panic!("Unexpected event! {:?}", msg_events[0]);
-			}
+			assert_eq!(msg_events.len(), 2, "{msg_events:?}");
+			let broadcast = msg_events
+				.iter()
+				.filter(|e| matches!(e, MessageSendEvent::BroadcastChannelAnnouncement { .. }))
+				.count();
+			let direct = msg_events
+				.iter()
+				.filter(|e| matches!(e, MessageSendEvent::SendChannelUpdate { .. }))
+				.count();
+			assert!(broadcast == 1 && direct == 1, "Unexpected events! {:?}", msg_events);
 		} else {
 			assert!(chan_msgs.4.is_none());
 		}
@@ -5735,7 +5764,8 @@ pub fn reconnect_nodes<'a, 'b, 'c, 'd>(args: ReconnectArgs<'a, 'b, 'c, 'd>) {
 			let announcement_sigs = chan_msgs.4.take().unwrap();
 			node_b.node.handle_announcement_signatures(node_a_id, &announcement_sigs);
 			let mut msg_events = node_b.node.get_and_clear_pending_msg_events();
-			assert_eq!(msg_events.len(), 1, "{msg_events:?}");
+			assert_eq!(msg_events.len(), 2, "{msg_events:?}");
+			msg_events.retain(|e| !matches!(e, MessageSendEvent::SendChannelUpdate { .. }));
 			if let MessageSendEvent::BroadcastChannelAnnouncement { .. } = msg_events.remove(0) {
 			} else {
 				panic!();

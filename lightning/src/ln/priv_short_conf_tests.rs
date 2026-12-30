@@ -272,7 +272,7 @@ fn do_test_1_conf_open(connect_style: ConnectStyle) {
 		};
 
 	nodes[0].node.handle_announcement_signatures(node_b_id, &bs_announcement_sigs);
-	let as_announce_events = nodes[0].node.get_and_clear_pending_msg_events();
+	let as_announce_events = without_direct_channel_update(nodes[0].node.get_and_clear_pending_msg_events());
 	assert_eq!(as_announce_events.len(), 1);
 	let (announcement, as_update) =
 		if let MessageSendEvent::BroadcastChannelAnnouncement { ref msg, ref update_msg } =
@@ -1070,7 +1070,7 @@ fn test_public_0conf_channel() {
 	nodes[1].node.handle_announcement_signatures(node_a_id, &as_announcement_sigs);
 	nodes[0].node.handle_announcement_signatures(node_b_id, &bs_announcement_sigs);
 
-	let bs_announcement = nodes[1].node.get_and_clear_pending_msg_events();
+	let bs_announcement = without_direct_channel_update(nodes[1].node.get_and_clear_pending_msg_events());
 	assert_eq!(bs_announcement.len(), 1);
 	let announcement;
 	let bs_update;
@@ -1082,7 +1082,7 @@ fn test_public_0conf_channel() {
 		_ => panic!("Unexpected event"),
 	};
 
-	let as_announcement = nodes[0].node.get_and_clear_pending_msg_events();
+	let as_announcement = without_direct_channel_update(nodes[0].node.get_and_clear_pending_msg_events());
 	assert_eq!(as_announcement.len(), 1);
 	match as_announcement[0] {
 		MessageSendEvent::BroadcastChannelAnnouncement { ref msg, ref update_msg } => {
@@ -1270,7 +1270,7 @@ fn test_0conf_channel_reorg() {
 		get_event_msg!(nodes[2], MessageSendEvent::SendAnnouncementSignatures, node_b_id);
 
 	nodes[2].node.handle_announcement_signatures(node_b_id, &bs_announcement_sigs);
-	let cs_broadcast = nodes[2].node.get_and_clear_pending_msg_events();
+	let cs_broadcast = without_direct_channel_update(nodes[2].node.get_and_clear_pending_msg_events());
 	assert_eq!(cs_broadcast.len(), 1);
 	if let MessageSendEvent::BroadcastChannelAnnouncement { .. } = cs_broadcast[0] {
 	} else {
@@ -1278,7 +1278,7 @@ fn test_0conf_channel_reorg() {
 	}
 
 	nodes[1].node.handle_announcement_signatures(node_c_id, &cs_announcement_sigs);
-	let bs_broadcast = nodes[1].node.get_and_clear_pending_msg_events();
+	let bs_broadcast = without_direct_channel_update(nodes[1].node.get_and_clear_pending_msg_events());
 	assert_eq!(bs_broadcast.len(), 1);
 	if let MessageSendEvent::BroadcastChannelAnnouncement { .. } = bs_broadcast[0] {
 	} else {
@@ -1500,7 +1500,7 @@ fn test_0conf_ann_sigs_racing_conf() {
 		get_event_msg!(nodes[1], MessageSendEvent::SendAnnouncementSignatures, node_a_id);
 
 	nodes[0].node.handle_announcement_signatures(node_b_id, &bs_announcement_sigs);
-	let as_announcement = nodes[0].node.get_and_clear_pending_msg_events();
+	let as_announcement = without_direct_channel_update(nodes[0].node.get_and_clear_pending_msg_events());
 	assert_eq!(as_announcement.len(), 1);
 }
 

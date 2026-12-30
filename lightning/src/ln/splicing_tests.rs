@@ -963,19 +963,22 @@ fn complete_splice_locked_exchange<'a, 'b, 'c, 'd>(
 			.position(|event| matches!(event, MessageSendEvent::SendStfu { .. }))
 			.map(|i| msg_events.remove(i));
 
-		assert_eq!(msg_events.len(), 2, "{msg_events:?}");
+		assert_eq!(msg_events.len(), 3, "{msg_events:?}");
 		if let MessageSendEvent::SendAnnouncementSignatures { msg, .. } = msg_events.remove(0) {
 			node_b.node.handle_announcement_signatures(node_id_a, &msg);
 		} else {
 			panic!();
 		}
+		// The update is also sent straight to the counterparty, besides the broadcast.
+		msg_events.retain(|e| !matches!(e, MessageSendEvent::SendChannelUpdate { .. }));
 		if let MessageSendEvent::BroadcastChannelAnnouncement { .. } = msg_events.remove(0) {
 		} else {
 			panic!();
 		}
 
 		let mut msg_events = node_b.node.get_and_clear_pending_msg_events();
-		assert_eq!(msg_events.len(), 1, "{msg_events:?}");
+		assert_eq!(msg_events.len(), 2, "{msg_events:?}");
+		msg_events.retain(|e| !matches!(e, MessageSendEvent::SendChannelUpdate { .. }));
 		if let MessageSendEvent::BroadcastChannelAnnouncement { .. } = msg_events.remove(0) {
 		} else {
 			panic!();
@@ -4139,20 +4142,24 @@ fn do_test_propose_splice_while_disconnected(use_0conf: bool) {
 	}
 
 	let msg_events = nodes[0].node.get_and_clear_pending_msg_events();
-	assert_eq!(msg_events.len(), if use_0conf { 0 } else { 2 }, "{msg_events:?}");
+	assert_eq!(msg_events.len(), if use_0conf { 0 } else { 3 }, "{msg_events:?}");
 	if !use_0conf {
 		if let MessageSendEvent::SendAnnouncementSignatures { ref msg, .. } = &msg_events[0] {
 			nodes[1].node.handle_announcement_signatures(node_id_0, msg);
 		} else {
 			panic!("Unexpected event {:?}", &msg_events[1]);
 		}
-		assert!(matches!(&msg_events[1], MessageSendEvent::BroadcastChannelAnnouncement { .. }));
+		assert!(msg_events
+			.iter()
+			.any(|e| matches!(e, MessageSendEvent::BroadcastChannelAnnouncement { .. })));
 	}
 
 	let msg_events = nodes[1].node.get_and_clear_pending_msg_events();
-	assert_eq!(msg_events.len(), if use_0conf { 0 } else { 1 }, "{msg_events:?}");
+	assert_eq!(msg_events.len(), if use_0conf { 0 } else { 2 }, "{msg_events:?}");
 	if !use_0conf {
-		assert!(matches!(&msg_events[0], MessageSendEvent::BroadcastChannelAnnouncement { .. }));
+		assert!(msg_events
+			.iter()
+			.any(|e| matches!(e, MessageSendEvent::BroadcastChannelAnnouncement { .. })));
 	}
 
 	expect_channel_ready_event(&nodes[0], &node_id_1);
@@ -11620,7 +11627,11 @@ fn do_test_splice_locked_deferred_during_rbf_signing(
 	nodes[0].node.handle_announcement_signatures(node_id_1, &announcement_sigs_1);
 	nodes[1].node.handle_announcement_signatures(node_id_0, &announcement_sigs_0);
 	for node in &nodes {
-		let _ = get_event_msg!(node, MessageSendEvent::BroadcastChannelAnnouncement);
+		let events = without_direct_channel_update(node.node.get_and_clear_pending_msg_events());
+		assert!(
+			matches!(events[..], [MessageSendEvent::BroadcastChannelAnnouncement { .. }]),
+			"{events:?}"
+		);
 		assert!(node.node.get_and_clear_pending_events().is_empty());
 		node.chain_source.remove_watched_by_txid(previous_funding_txid);
 		node.chain_source.remove_watched_by_txid(rbf_txid);
@@ -15348,8 +15359,10 @@ fn test_queued_rbf_fails_when_chain_event_promotes_splice() {
 
 	for node in [&nodes[0], &nodes[1]] {
 		let msg_events = node.node.get_and_clear_pending_msg_events();
-		assert_eq!(msg_events.len(), 1, "{msg_events:?}");
-		assert!(matches!(msg_events[0], MessageSendEvent::BroadcastChannelAnnouncement { .. }));
+		assert_eq!(msg_events.len(), 2, "{msg_events:?}");
+		assert!(msg_events
+			.iter()
+			.any(|e| matches!(e, MessageSendEvent::BroadcastChannelAnnouncement { .. })));
 		node.chain_source.remove_watched_by_txid(prev_funding_txid);
 	}
 }
