@@ -882,9 +882,14 @@ fn test_0conf_channel_with_async_monitor() {
 		// The managers have only seen the genesis block. Supply a clock independently of it.
 		let unix_time = 1_800_000_000;
 		for node in &nodes {
-			node.node.set_current_time_for_channel_updates(unix_time);
+			assert!(!node.node.advance_time_for_channel_updates(60));
+			assert!(node.node.set_current_time_for_channel_updates(unix_time + 86_400));
+			assert!(node.node.set_current_time_for_channel_updates(unix_time));
+			assert!(!node.node.set_current_time_for_channel_updates(u32::MAX));
+			assert!(!node.node.advance_time_for_channel_updates(u32::MAX));
+			assert!(node.node.advance_time_for_channel_updates(60));
 		}
-		u64::from(unix_time)
+		u64::from(unix_time) + 60
 	};
 	nodes[0].chain_monitor.complete_sole_pending_chan_update(&channel_id);
 
@@ -932,6 +937,12 @@ fn test_0conf_channel_with_async_monitor() {
 
 	assert!(u64::from(as_channel_update.contents.timestamp) >= now);
 	assert!(u64::from(bs_channel_update.contents.timestamp) >= now);
+
+	#[cfg(not(feature = "std"))]
+	{
+		assert_eq!(u64::from(as_channel_update.contents.timestamp), now);
+		assert_eq!(u64::from(bs_channel_update.contents.timestamp), now);
+	}
 
 	chanmon_cfgs[0].persister.set_update_ret(ChannelMonitorUpdateStatus::Completed);
 	chanmon_cfgs[1].persister.set_update_ret(ChannelMonitorUpdateStatus::Completed);

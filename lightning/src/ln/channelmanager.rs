@@ -15572,15 +15572,41 @@ impl<
 		self.flow.blinded_paths_for_async_recipient(recipient_id, relative_expiry, peers)
 	}
 
-	/// Supplies the current Unix time in seconds for private `channel_update` messages in
-	/// builds without `std`. Call this after creating or deserializing the manager, before
-	/// processing peer or chain events, and refresh it as the clock advances.
+	/// Sets the trusted Unix time in seconds for private `channel_update` messages in builds
+	/// without `std`. Call this after creating or deserializing the manager, before processing
+	/// peer or chain events. Use [`Self::advance_time_for_channel_updates`] after startup.
 	///
-	/// This input is kept in memory. Until it is supplied, the manager estimates the time
-	/// from the timestamp passed at construction and the latest block timestamps it has seen.
+	/// Returns whether the time was set. A zero timestamp or a timestamp at the upper end of
+	/// the wire format is rejected. Until a time is set, the manager uses its chain clock.
 	#[cfg(not(feature = "std"))]
-	pub fn set_current_time_for_channel_updates(&self, unix_time: u32) {
-		self.channel_update_clock.fetch_max(unix_time as usize, Ordering::AcqRel);
+	pub fn set_current_time_for_channel_updates(&self, unix_time: u32) -> bool {
+		if unix_time == 0 || unix_time == u32::MAX {
+			return false;
+		}
+		self.channel_update_clock.store(unix_time as usize, Ordering::Release);
+		true
+	}
+
+	/// Advances the clock for private `channel_update` messages in builds without `std`.
+	/// Supply the whole seconds elapsed since setting or last advancing it, measured with a
+	/// monotonic timer. This keeps wall-clock adjustments from affecting update timestamps.
+	///
+	/// Returns whether the clock was advanced. A clock that has yet to be set, or a resulting
+	/// timestamp at or beyond the upper end of the wire format, leaves the clock unchanged.
+	#[cfg(not(feature = "std"))]
+	pub fn advance_time_for_channel_updates(&self, elapsed_seconds: u32) -> bool {
+		self.channel_update_clock
+			.fetch_update(Ordering::AcqRel, Ordering::Acquire, |previous| {
+				let previous = previous as u32;
+				if previous == 0 {
+					return None;
+				}
+				previous
+					.checked_add(elapsed_seconds)
+					.filter(|&next| next < u32::MAX)
+					.map(|next| next as usize)
+			})
+			.is_ok()
 	}
 
 	pub(super) fn duration_since_epoch(&self) -> Duration {
