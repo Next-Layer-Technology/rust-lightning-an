@@ -132,7 +132,9 @@ fn test_funding_peer_disconnect() {
 	// announcement_signatures.
 	nodes[0].node.handle_channel_ready(nodes[1].node.get_our_node_id(), &bs_channel_ready);
 	let events_6 = nodes[0].node.get_and_clear_pending_msg_events();
-	assert_eq!(events_6.len(), 1);
+	// The announcement_signatures, plus our channel_update sent straight to the counterparty.
+	assert_eq!(events_6.len(), 2);
+	assert!(matches!(events_6[1], MessageSendEvent::SendChannelUpdate { .. }));
 	let as_announcement_sigs = match events_6[0] {
 		MessageSendEvent::SendAnnouncementSignatures { ref node_id, ref msg } => {
 			assert_eq!(*node_id, nodes[1].node.get_our_node_id());

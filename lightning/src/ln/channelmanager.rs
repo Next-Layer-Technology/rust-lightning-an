@@ -12705,13 +12705,14 @@ This indicates a bug inside LDK. Please report this error at https://github.com/
 				node_id: counterparty_node_id.clone(),
 				msg: announcement_sigs,
 			});
-		} else if chan.context.is_usable() {
-			// If we're sending an announcement_signatures, we'll send the (public)
-			// channel_update after sending a channel_announcement when we receive our
-			// counterparty's announcement_signatures. Thus, we only bother to send a
-			// channel_update here if the channel is not public, i.e. we're not sending an
-			// announcement_signatures.
-			log_trace!(logger, "Sending private initial channel_update for our counterparty");
+		}
+		if chan.context.is_usable() {
+			// Send our channel_update directly, also for a public channel. For a public channel
+			// the update is later broadcast once the announcement is complete, but if the
+			// counterparty's announcement_signatures reached us before this channel_ready they
+			// were dropped, the announcement never completes on our side, and the counterparty
+			// would never learn our update.
+			log_trace!(logger, "Sending initial channel_update for our counterparty");
 			if let Ok((msg, _, _)) = self.get_channel_update_for_unicast(chan) {
 				pending_msg_events.push(MessageSendEvent::SendChannelUpdate {
 					node_id: counterparty_node_id.clone(),

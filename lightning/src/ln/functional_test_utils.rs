@@ -2004,8 +2004,20 @@ pub fn create_chan_between_nodes_with_value_b<'a, 'b, 'c>(
 	let node_b_id = node_b.node.get_our_node_id();
 
 	node_b.node.handle_channel_ready(node_a_id, &as_funding_msgs.0);
-	let bs_announcement_sigs =
-		get_event_msg!(node_b, MessageSendEvent::SendAnnouncementSignatures, node_a_id);
+	// Besides the announcement_signatures, our update also goes straight to the counterparty.
+	let bs_ready_events = node_b.node.get_and_clear_pending_msg_events();
+	assert_eq!(bs_ready_events.len(), 2, "{bs_ready_events:?}");
+	assert!(bs_ready_events.iter().any(|e| matches!(e, MessageSendEvent::SendChannelUpdate { node_id, .. } if *node_id == node_a_id)));
+	let bs_announcement_sigs = bs_ready_events
+		.into_iter()
+		.find_map(|e| match e {
+			MessageSendEvent::SendAnnouncementSignatures { node_id, msg } => {
+				assert_eq!(node_id, node_a_id);
+				Some(msg)
+			},
+			_ => None,
+		})
+		.unwrap();
 	node_b.node.handle_announcement_signatures(node_a_id, &as_funding_msgs.1);
 
 	// Besides the broadcast, the update is also sent straight to the counterparty.
@@ -5750,11 +5762,13 @@ pub fn reconnect_nodes<'a, 'b, 'c, 'd>(args: ReconnectArgs<'a, 'b, 'c, 'd>) {
 			node_b.node.handle_channel_ready(node_a_id, &chan_msgs.0.unwrap());
 			let announcement_event = node_b.node.get_and_clear_pending_msg_events();
 			if !announcement_event.is_empty() {
-				assert_eq!(announcement_event.len(), 1);
-				match announcement_event[0] {
-					MessageSendEvent::SendChannelUpdate { .. } => {},
-					MessageSendEvent::SendAnnouncementSignatures { .. } => {},
-					_ => panic!("Unexpected event {:?}!", announcement_event[0]),
+				assert!(announcement_event.len() <= 2, "{announcement_event:?}");
+				for event in announcement_event.iter() {
+					match event {
+						MessageSendEvent::SendChannelUpdate { .. } => {},
+						MessageSendEvent::SendAnnouncementSignatures { .. } => {},
+						_ => panic!("Unexpected event {:?}!", event),
+					}
 				}
 			}
 		} else {
