@@ -132,7 +132,9 @@ fn test_funding_peer_disconnect() {
 	// announcement_signatures.
 	nodes[0].node.handle_channel_ready(nodes[1].node.get_our_node_id(), &bs_channel_ready);
 	let events_6 = nodes[0].node.get_and_clear_pending_msg_events();
-	assert_eq!(events_6.len(), 1);
+	// The announcement_signatures, plus our channel_update sent straight to the counterparty.
+	assert_eq!(events_6.len(), 2);
+	assert!(matches!(events_6[1], MessageSendEvent::SendChannelUpdate { .. }));
 	let as_announcement_sigs = match events_6[0] {
 		MessageSendEvent::SendAnnouncementSignatures { ref node_id, ref msg } => {
 			assert_eq!(*node_id, nodes[1].node.get_our_node_id());
@@ -147,7 +149,7 @@ fn test_funding_peer_disconnect() {
 	// broadcast the channel announcement globally, as well as re-send its (now-public)
 	// channel_update.
 	nodes[0].node.handle_announcement_signatures(nodes[1].node.get_our_node_id(), &bs_announcement_sigs);
-	let events_7 = nodes[0].node.get_and_clear_pending_msg_events();
+	let events_7 = without_direct_channel_update(nodes[0].node.get_and_clear_pending_msg_events());
 	assert_eq!(events_7.len(), 1);
 	let (chan_announcement, as_update) = match events_7[0] {
 		MessageSendEvent::BroadcastChannelAnnouncement { ref msg, ref update_msg } => {
@@ -159,7 +161,7 @@ fn test_funding_peer_disconnect() {
 	// Finally, deliver nodes[0]'s announcement_signatures to nodes[1] and make sure it creates the
 	// same channel_announcement.
 	nodes[1].node.handle_announcement_signatures(nodes[0].node.get_our_node_id(), &as_announcement_sigs);
-	let events_8 = nodes[1].node.get_and_clear_pending_msg_events();
+	let events_8 = without_direct_channel_update(nodes[1].node.get_and_clear_pending_msg_events());
 	assert_eq!(events_8.len(), 1);
 	let bs_update = match events_8[0] {
 		MessageSendEvent::BroadcastChannelAnnouncement { ref msg, ref update_msg } => {

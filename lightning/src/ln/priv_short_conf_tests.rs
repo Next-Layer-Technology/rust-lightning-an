@@ -272,7 +272,8 @@ fn do_test_1_conf_open(connect_style: ConnectStyle) {
 		};
 
 	nodes[0].node.handle_announcement_signatures(node_b_id, &bs_announcement_sigs);
-	let as_announce_events = nodes[0].node.get_and_clear_pending_msg_events();
+	let as_announce_events =
+		without_direct_channel_update(nodes[0].node.get_and_clear_pending_msg_events());
 	assert_eq!(as_announce_events.len(), 1);
 	let (announcement, as_update) =
 		if let MessageSendEvent::BroadcastChannelAnnouncement { ref msg, ref update_msg } =
@@ -1070,7 +1071,8 @@ fn test_public_0conf_channel() {
 	nodes[1].node.handle_announcement_signatures(node_a_id, &as_announcement_sigs);
 	nodes[0].node.handle_announcement_signatures(node_b_id, &bs_announcement_sigs);
 
-	let bs_announcement = nodes[1].node.get_and_clear_pending_msg_events();
+	let bs_announcement =
+		without_direct_channel_update(nodes[1].node.get_and_clear_pending_msg_events());
 	assert_eq!(bs_announcement.len(), 1);
 	let announcement;
 	let bs_update;
@@ -1082,7 +1084,8 @@ fn test_public_0conf_channel() {
 		_ => panic!("Unexpected event"),
 	};
 
-	let as_announcement = nodes[0].node.get_and_clear_pending_msg_events();
+	let as_announcement =
+		without_direct_channel_update(nodes[0].node.get_and_clear_pending_msg_events());
 	assert_eq!(as_announcement.len(), 1);
 	match as_announcement[0] {
 		MessageSendEvent::BroadcastChannelAnnouncement { ref msg, ref update_msg } => {
@@ -1270,7 +1273,8 @@ fn test_0conf_channel_reorg() {
 		get_event_msg!(nodes[2], MessageSendEvent::SendAnnouncementSignatures, node_b_id);
 
 	nodes[2].node.handle_announcement_signatures(node_b_id, &bs_announcement_sigs);
-	let cs_broadcast = nodes[2].node.get_and_clear_pending_msg_events();
+	let cs_broadcast =
+		without_direct_channel_update(nodes[2].node.get_and_clear_pending_msg_events());
 	assert_eq!(cs_broadcast.len(), 1);
 	if let MessageSendEvent::BroadcastChannelAnnouncement { .. } = cs_broadcast[0] {
 	} else {
@@ -1278,7 +1282,8 @@ fn test_0conf_channel_reorg() {
 	}
 
 	nodes[1].node.handle_announcement_signatures(node_c_id, &cs_announcement_sigs);
-	let bs_broadcast = nodes[1].node.get_and_clear_pending_msg_events();
+	let bs_broadcast =
+		without_direct_channel_update(nodes[1].node.get_and_clear_pending_msg_events());
 	assert_eq!(bs_broadcast.len(), 1);
 	if let MessageSendEvent::BroadcastChannelAnnouncement { .. } = bs_broadcast[0] {
 	} else {
@@ -1467,6 +1472,48 @@ fn test_connect_before_funding() {
 }
 
 #[test]
+fn test_public_channel_update_after_early_announcement_signatures() {
+	let chanmon_cfgs = create_chanmon_cfgs(2);
+	let node_cfgs = create_node_cfgs(2, &chanmon_cfgs);
+	let node_chanmgrs = create_node_chanmgrs(2, &node_cfgs, &[None, None]);
+	let nodes = create_network(2, &node_cfgs, &node_chanmgrs);
+	let node_a_id = nodes[0].node.get_our_node_id();
+	let node_b_id = nodes[1].node.get_our_node_id();
+	let (as_funding_msgs, channel_id, _) =
+		create_chan_between_nodes_with_value_a(&nodes[0], &nodes[1], 100_000, 10_001);
+
+	// Deliver the signatures before channel_ready, so they are ignored. We must still send
+	// an enabled update directly when channel_ready arrives, without completing the announcement.
+	nodes[1].node.handle_announcement_signatures(node_a_id, &as_funding_msgs.1);
+	assert!(nodes[1].node.get_and_clear_pending_msg_events().is_empty());
+	assert!(!nodes[1].node.list_usable_channels().iter().any(|c| c.channel_id == channel_id));
+
+	nodes[1].node.handle_channel_ready(node_a_id, &as_funding_msgs.0);
+	let events = nodes[1].node.get_and_clear_pending_msg_events();
+	assert_eq!(events.len(), 2, "{events:?}");
+	assert!(events.iter().any(|event| matches!(
+		event,
+		MessageSendEvent::SendAnnouncementSignatures { node_id, msg }
+			if *node_id == node_a_id && msg.channel_id == channel_id
+	)));
+	let update = events
+		.iter()
+		.find_map(|event| match event {
+			MessageSendEvent::SendChannelUpdate { node_id, msg } => {
+				assert_eq!(*node_id, node_a_id);
+				Some(msg)
+			},
+			_ => None,
+		})
+		.unwrap();
+	assert_eq!(update.contents.short_channel_id, as_funding_msgs.1.short_channel_id);
+	assert_eq!(update.contents.channel_flags & 2, 0);
+	nodes[0].node.handle_channel_update(node_b_id, update);
+	assert!(nodes[1].node.list_usable_channels().iter().any(|c| c.channel_id == channel_id));
+	expect_channel_ready_event(&nodes[1], &node_a_id);
+}
+
+#[test]
 fn test_0conf_ann_sigs_racing_conf() {
 	// Previously we had a bug where we'd panic when receiving a counterparty's
 	// announcement_signatures message for a 0conf channel pending confirmation on-chain. Here we
@@ -1500,7 +1547,8 @@ fn test_0conf_ann_sigs_racing_conf() {
 		get_event_msg!(nodes[1], MessageSendEvent::SendAnnouncementSignatures, node_a_id);
 
 	nodes[0].node.handle_announcement_signatures(node_b_id, &bs_announcement_sigs);
-	let as_announcement = nodes[0].node.get_and_clear_pending_msg_events();
+	let as_announcement =
+		without_direct_channel_update(nodes[0].node.get_and_clear_pending_msg_events());
 	assert_eq!(as_announcement.len(), 1);
 }
 
