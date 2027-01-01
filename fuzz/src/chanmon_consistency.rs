@@ -2664,9 +2664,11 @@ fn lock_fundings(nodes: &[HarnessNode<'_>; 3]) {
 	for node in nodes.iter() {
 		let events = node.get_and_clear_pending_msg_events();
 		for event in events {
-			if let MessageSendEvent::SendAnnouncementSignatures { .. } = event {
-			} else {
-				panic!("Wrong event type");
+			match event {
+				// Channel setup also sends our initial update directly to the counterparty.
+				MessageSendEvent::SendAnnouncementSignatures { .. }
+				| MessageSendEvent::SendChannelUpdate { .. } => {},
+				_ => panic!("Wrong event type"),
 			}
 		}
 	}

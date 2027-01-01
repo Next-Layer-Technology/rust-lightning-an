@@ -2007,7 +2007,9 @@ pub fn create_chan_between_nodes_with_value_b<'a, 'b, 'c>(
 	// Besides the announcement_signatures, our update also goes straight to the counterparty.
 	let bs_ready_events = node_b.node.get_and_clear_pending_msg_events();
 	assert_eq!(bs_ready_events.len(), 2, "{bs_ready_events:?}");
-	assert!(bs_ready_events.iter().any(|e| matches!(e, MessageSendEvent::SendChannelUpdate { node_id, .. } if *node_id == node_a_id)));
+	assert!(bs_ready_events.iter().any(
+		|e| matches!(e, MessageSendEvent::SendChannelUpdate { node_id, .. } if *node_id == node_a_id)
+	));
 	let bs_announcement_sigs = bs_ready_events
 		.into_iter()
 		.find_map(|e| match e {
